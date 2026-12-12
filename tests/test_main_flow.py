@@ -90,7 +90,7 @@ def _response(payload):
 
 
 class FakeAnthropic:
-    def __init__(self, api_key):
+    def __init__(self, api_key, **kwargs):
         proposals = {"tasks": [
             _proposal("a", "Kupić mleko i chleb", "personal", "high", reason="zakupy"),
             _proposal("b", "Eksport z Fabriq", "personal", "high", minutes=60),
@@ -147,7 +147,7 @@ def test_full_run_moves_comments_and_reports(tmp_path, monkeypatch):
 
     comments = {c[2]: c[3] for c in calls if c[0] == "comment"}
     assert comments["a"].startswith("🤖 Moved from Inbox to personal")
-    assert comments["c"] == "❓ Left in Inbox: Prywatnie czy w pracy?"
+    assert comments["c"].startswith("❓ Left in Inbox: Prywatnie czy w pracy?\nReply with a comment or add a tag")
     assert "🗓 Scheduled Mon 14.12 09:00–10:00, 60 min (estimate)" in comments["b"]
     assert "Scheduled" not in comments["a"]
     assert "Scheduled" not in comments["e"] and "set the time yourself" in comments["e"]

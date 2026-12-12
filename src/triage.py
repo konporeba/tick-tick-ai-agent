@@ -6,6 +6,8 @@ Order of decisions for a task in Inbox:
   3. Claude's choice, only when it is confident (and, if keywords matched several
      lists, only when Claude picked one of them).
   4. Otherwise the task stays in Inbox and gets a comment with Claude's question.
+     You answer with a comment ("praca", "work", "prywatne") or a tag (#work), and a
+     later run files and schedules it (see answer_from_tags / answer_from_comments).
 Moving never touches dates, times or duration (it is a separate API call).
 """
 from __future__ import annotations
@@ -24,6 +26,18 @@ MIN_AGE = timedelta(minutes=10)
 EXAMPLES_PER_LIST = 8
 REPORT_DAYS = 7
 DEFAULT_REPORT_TITLE = "🤖 Inbox triage"
+QUESTION_PREFIX = "❓ Left in Inbox"
+AGENT_PREFIXES = ("🤖", "❓", "🗓", "🏃", "⚠️")   # comments the agent wrote, never read as answers
+WAITING_WARN = timedelta(days=2)
+
+# Words that answer "which list?" (matched as whole words, case and diacritics ignored).
+# The list key itself always counts. Extend per list with `answer_words:` in the rules file.
+DEFAULT_ANSWER_WORDS = {
+    "work": ["work", "job", "praca", "pracy", "w pracy", "służbowe", "służbowo"],
+    "projects": ["project", "projects", "projekt", "projekty", "projektowe"],
+    "personal": ["personal", "private", "prywatne", "prywatnie", "prywatny", "prywatna", "dom"],
+    "meetings": ["meeting", "spotkanie"],
+}
 
 
 @dataclass
@@ -79,8 +93,8 @@ def decide_target(source: dict, item: dict, rules: dict) -> Decision | None:
     return Decision(None, question, "unsure")
 
 
-def old_enough(task: dict, now: datetime | None = None) -> bool:
-    """False for tasks created less than MIN_AGE ago (you may still be typing)."""
+def old_enough(task: dict, now: datetime | None = None, min_age: timedelta = MIN_AGE) -> bool:
+    """False for tasks created less than min_age ago (by default: you may still be typing)."""
     created = task.get("createdTime")
     if not created:
         return True
@@ -88,7 +102,7 @@ def old_enough(task: dict, now: datetime | None = None) -> bool:
         created_at = datetime.strptime(created, "%Y-%m-%dT%H:%M:%S%z")
     except ValueError:
         return True
-    return (now or datetime.now(timezone.utc)) - created_at >= MIN_AGE
+    return (now or datetime.now(timezone.utc)) - created_at >= min_age
 
 
 # ---------------------------------------------------------------------------
@@ -132,8 +146,71 @@ def moved_comment(list_name: str, reason: str, scheduled: str | None = None) -> 
     return text
 
 
-def stayed_comment(question: str) -> str:
-    return f"❓ Left in Inbox: {question}"
+def stayed_comment(question: str, rules: dict | None = None) -> str:
+    text = f"{QUESTION_PREFIX}: {question}"
+    keys = [k for k in (rules or {}).get("lists", {}) if k != "meetings"]
+    if keys:
+        text += f"\nReply with a comment or add a tag ({', '.join(keys)}) and I'll file it."
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Answers to "which list?" questions
+# ---------------------------------------------------------------------------
+
+def answer_words(rules: dict) -> dict[str, list[str]]:
+    lists = rules.get("lists", {})
+    extra = rules.get("answer_words") or {}
+    return {key: [key] + DEFAULT_ANSWER_WORDS.get(key, []) + list(extra.get(key) or []) for key in lists}
+
+
+def _whole_word_matches(text: str, words: dict[str, list[str]]) -> dict[str, str]:
+    folded = fold(text)
+    found = {}
+    for key, ws in words.items():
+        for w in ws:
+            if re.search(r"(?<!\w)" + re.escape(fold(w)) + r"(?!\w)", folded):
+                found[key] = w
+                break
+    return found
+
+
+def answer_from_tags(tags: list[str] | None, rules: dict) -> tuple[str, str] | None:
+    """(list key, tag) when exactly one list is named by a tag such as #work or #praca."""
+    words = answer_words(rules)
+    hits = {}
+    for tag in tags or []:
+        folded = fold(tag).lstrip("#")
+        for key, ws in words.items():
+            if folded in {fold(w) for w in ws}:
+                hits[key] = tag
+    return next(iter(hits.items())) if len(hits) == 1 else None
+
+
+def _comment_text(comment: dict) -> str:
+    return (comment.get("title") or comment.get("content") or "").strip()
+
+
+def has_question(comments: list[dict]) -> bool:
+    return any(_comment_text(c).startswith(QUESTION_PREFIX) for c in comments or [])
+
+
+def answer_from_comments(comments: list[dict], rules: dict) -> tuple[str, str] | None:
+    """(list key, your words) from your newest reply after the agent's question.
+
+    Only replies that name exactly one list count; agent comments are ignored.
+    """
+    ordered = sorted(comments or [], key=lambda c: c.get("createdTime") or "")   # stable if times are missing
+    last_q = max((i for i, c in enumerate(ordered) if _comment_text(c).startswith(QUESTION_PREFIX)), default=-1)
+    replies = [_comment_text(c) for c in ordered[last_q + 1:]]
+    replies = [r for r in replies if r and not r.startswith(AGENT_PREFIXES)]
+    words = answer_words(rules)
+    for text in reversed(replies):
+        found = _whole_word_matches(text, words)
+        if len(found) == 1:
+            key = next(iter(found))
+            return key, text[:60]
+    return None
 
 
 def report_entry(title: str, decision: Decision, list_name: str | None, now: datetime,
@@ -159,21 +236,40 @@ def prune_entries(entries: list[dict], now: datetime) -> list[dict]:
     return kept
 
 
-def render_report(entries: list[dict], now: datetime) -> str:
-    """Note content the scheduled planner reads (newest first, last REPORT_DAYS days)."""
+def render_report(entries: list[dict], now: datetime, waiting: dict | None = None,
+                  stuck: list[str] | None = None, answer_keys: list[str] | None = None,
+                  problem: str | None = None) -> str:
+    """Note content the scheduled planner reads (newest first, last REPORT_DAYS days).
+
+    The first line doubles as a health check: the note is refreshed at least hourly,
+    so an old time there means the agent has stopped running.
+    """
     day_ago = now - timedelta(days=1)
     recent = [e for e in entries if datetime.fromisoformat(e["ts"]) >= day_ago]
     filed = [e for e in recent if e["to"]]
-    waiting = [e for e in recent if not e["to"]]
+    waiting_tasks = waiting or {}
+    left = [e for e in recent if not e["to"]]
     counts: dict[str, int] = {}
     for e in filed:
         counts[e["to"]] = counts.get(e["to"], 0) + 1
     summary = ", ".join(f"{n} → {name}" for name, n in counts.items()) or "nothing filed"
     lines = [
-        f"Updated {now.strftime('%Y-%m-%d %H:%M')}",
-        f"Last 24 h: {len(filed)} filed ({summary}); {len(waiting)} left in Inbox.",
-        "",
+        (f"⚠️ Agent last ran with errors: {now.strftime('%Y-%m-%d %H:%M')} ({problem})" if problem else
+         f"✅ Agent last ran OK: {now.strftime('%Y-%m-%d %H:%M')} (refreshed at least hourly)"),
+        f"Last 24 h: {len(filed)} filed ({summary}); {len(left)} left in Inbox.",
     ]
+    if stuck:
+        lines.append(f"⚠️ Not processed for over 1 h (see logs/agent.log): {', '.join(stuck)}")
+    if waiting_tasks:
+        hint = f" — reply with a comment or a tag: {', '.join(answer_keys)}" if answer_keys else ""
+        lines += ["", f"❓ Waiting for your answer{hint}"]
+        for w in sorted(waiting_tasks.values(), key=lambda w: w.get("asked", "")):
+            asked = datetime.fromisoformat(w["asked"])
+            line = f"- {w.get('title', '?')} · since {asked.strftime('%a %d.%m')}"
+            if now - asked >= WAITING_WARN:
+                line += " ⚠️ over 2 days"
+            lines.append(line)
+    lines.append("")
     for e in sorted(entries, key=lambda e: e["ts"], reverse=True):
         when = datetime.fromisoformat(e["ts"]).strftime("%a %d.%m %H:%M")
         where = f"→ {e['to']}" if e["to"] else "❓ left in Inbox"

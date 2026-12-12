@@ -38,6 +38,15 @@ For each Inbox task that is at least 10 minutes old (so you can finish typing), 
 
 Every moved task gets a comment explaining the move (`🤖 Moved from Inbox to …`). To correct a move, drag the task to the right list.
 
+### Answering the agent's questions
+
+When a task stays in Inbox with `❓ Left in Inbox: Prywatnie czy w pracy?`, answer in either of these ways:
+
+- **Reply with a comment:** `praca`, `w pracy`, `work`, `prywatne`, `personal`, `projekt` …
+- **Add a tag:** `#work`, `#praca`, `#personal` … The tag is removed once the task is filed.
+
+On the next run the agent moves the task and schedules it with the length Claude estimated when it asked. The comment says it was your answer. Only a reply that names exactly one list counts, and the agent's own comments are never read as answers. You can add your own words per list under `answer_words:` in `config/triage_rules.local.yaml`. Moving the task yourself works too: the agent then stops waiting for it.
+
 ### Scheduling filed tasks
 
 A task moved to work, projects or personal also gets a time slot, following the 3-day planner's rules:
@@ -56,7 +65,20 @@ The agent only sees TickTick. Outlook meetings block time only once they are in 
 
 ### Report note
 
-The agent also keeps one TickTick note, `🤖 Inbox triage`, with the moves and scheduled times of the last 7 days, so a scheduled planner (e.g. a Claude skill using the TickTick MCP) can include them in its report.
+The agent also keeps one TickTick note, `🤖 Inbox triage`, with the moves and scheduled times of the last 7 days, so a scheduled planner (e.g. a Claude skill using the TickTick MCP) can include them in its report. At the top it shows:
+
+- **Health:** `✅ Agent last ran OK: <time>`. The note is rewritten at least hourly, so an older time means the agent has stopped. After a run with failed Claude calls it reads `⚠️ Agent last ran with errors`.
+- **Waiting for your answer:** every task still in Inbox with a question, marked `⚠️ over 2 days` when it has waited that long.
+- **Stuck tasks:** Inbox tasks not processed for over an hour.
+
+## Failures and alerts
+
+- **One failed Claude call doesn't stop the run.** The SDK retries rate limits, overload and network errors itself. If a batch still fails, it is logged and its tasks are retried on the next run, while the other batches and the report note go ahead.
+- **A refused TickTick token fails the run** instead of looking like "nothing to do". The same applies when no list can be read.
+- **After 3 failed runs in a row** (30 minutes), the agent creates one high-priority TickTick task, `⚠️ TickTick agent is failing`, with a reminder and the last error. It also prints one line to stderr, which cron writes to `logs/cron.log`. If the problem is the TickTick token, the task can't be created, so for an email too, add `MAILTO=you@example.com` at the top of your crontab (the Pi needs a working mail setup, e.g. `msmtp`).
+- **When a run succeeds again,** the alert task is completed automatically.
+
+Counters are kept in `logs/health.json`. Dry runs don't count.
 
 ## Setup
 
@@ -81,6 +103,8 @@ Check the connection (read-only, writes nothing):
 ```bash
 python -m scripts.check_ticktick
 ```
+
+It also prints the fields TickTick returns for comments. The agent reads your answers from `title` (or `content`) and orders them by `createdTime`, so add a comment to an Inbox task first and check that those fields are there.
 
 ### 4. Configure credentials
 
@@ -117,6 +141,17 @@ To see what the agent would change without writing anything to TickTick:
 python -m src.main --dry-run
 ```
 
+### 6. First live run
+
+Before you enable the cron job:
+
+1. Run `python -m scripts.check_ticktick` and fix anything marked ✗ or ⚠.
+2. Put a few test tasks in Inbox: one clear (`kupić mleko`), one ambiguous (`zadzwonić do Marka`) and one meeting with a Teams link. Wait 10 minutes.
+3. Run `python -m src.main --dry-run` and read `logs/agent.log` and `logs/changes.jsonl`. Check the titles, chosen lists and time slots.
+4. Run `python -m src.main` once and check the tasks, comments and the `🤖 Inbox triage` note in TickTick.
+5. Reply `praca` to the question on the ambiguous task, run again, and check that it moved.
+6. Enable the cron job.
+
 ## Project structure
 
 ```
@@ -125,7 +160,8 @@ src/
   ticktick_client.py          TickTick Open API client (read, update, move, comments, rate limiting)
   agent.py                    Claude API call, prompt assembly, guards on Claude's output
   filters.py                  Task filtering (emoji, completed, allowlist, meetings)
-  triage.py                   Inbox triage decisions, comments and the report note
+  triage.py                   Inbox triage decisions, answers to questions, comments and the report note
+  health.py                   Failed-run counter and the alert task
   scheduler.py                Time slots for filed Inbox tasks (planner windows, busy time)
   config.py                   Loads env vars and YAML config files
 prompts/system_prompt.md      Claude system prompt (edit to tune behavior)
@@ -142,6 +178,7 @@ tests/
   test_triage.py              Unit tests for Inbox triage decisions
   test_scheduler.py           Unit tests for time slots and busy-time detection
   test_main_flow.py           Tests for the full run (dry run, moves, comments)
+  test_reliability.py         Tests for answers, failed Claude calls, health and alerts
   run_eval.py                 Eval runner: structural assertions + LLM-as-judge
 config/
   allowed_tags.yaml           Allowed emoji tags, each with guidance on which tasks belong under it
@@ -182,4 +219,5 @@ Using Claude Haiku 5.5 ($0.10 / $0.50 per million input/output tokens) with prom
 
 - Scheduled at `*/10 6-23` (every 10 minutes, 06:00–23:50). Adjust the hours to match your timezone.
 - Raspberry Pi cron is reliable for this workload — no cold-start delay or platform-imposed dormancy limits.
+- Exit code is 1 when a run failed, so cron and monitoring tools can see it.
 - Logs are written to `logs/agent.log` (rotated at 1 MB, 5 files kept) and a run summary to `logs/job_summary.md` after each execution. Log lines are also printed to the screen only when you run the agent by hand in a terminal; under cron they go to `agent.log` only, so `logs/cron.log` holds just crashes that happen before or outside logging.

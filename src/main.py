@@ -21,16 +21,19 @@ from .config import (
     load_triage_rules,
     load_verifier_prompt,
 )
-from .filters import filter_tasks, is_meeting
-from .ticktick_client import TickTickClient, build_update_payload, schedule_changes, task_version
+from .filters import filter_tasks, has_emoji_prefix, is_meeting
+from .ticktick_client import (TickTickAuthError, TickTickClient, build_update_payload, schedule_changes,
+                              task_version)
 from .agent import call_claude
-from . import scheduler, triage
+from . import health, scheduler, triage
 
 BATCH_SIZE = 10
 INBOX_ID = "inbox"
 LOG_DIR = Path(__file__).parent.parent / "logs"
 LOG_DIR.mkdir(exist_ok=True)
 STATE_PATH = LOG_DIR / "triage_state.json"
+NOTE_REFRESH = timedelta(minutes=55)   # the report note is rewritten at least this often (health line)
+STUCK_AFTER = timedelta(hours=1)       # an Inbox task still unprocessed after this is reported
 
 _handlers: list[logging.Handler] = [
     RotatingFileHandler(LOG_DIR / "agent.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8"),
@@ -131,7 +134,7 @@ def _apply_triage(tt, result: dict, decision, slot, api_pid: str, rules: dict,
         logger.info("Triage: moved %s to %s (%s: %s)%s", tid, name, decision.source, decision.reason,
                     f", scheduled {when}" if when else "")
     else:
-        tt.add_comment(api_pid, tid, triage.stayed_comment(decision.reason))
+        tt.add_comment(api_pid, tid, triage.stayed_comment(decision.reason, rules))
         logger.info("Triage: left %s in Inbox (%s)", tid, decision.reason)
     return triage.report_entry(result["title"], decision, name, now, when)
 
@@ -143,11 +146,25 @@ def _load_state() -> dict:
         return {}
 
 
-def _update_report_note(tt, rules: dict, new_entries: list[dict], dry_run: bool, now: datetime) -> None:
-    """Keep one TickTick note with recent triage moves; the scheduled planner reads it."""
-    state = _load_state()
+def _save_state(state: dict) -> None:
+    STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _update_report_note(tt, rules: dict, state: dict, new_entries: list[dict], dry_run: bool, now: datetime,
+                        stuck: list[str] | None = None, problem: str | None = None) -> None:
+    """Keep one TickTick note with recent triage moves and the agent's health; the planner reads it.
+
+    Rewritten when something was filed, when there is a problem to show, and at least every
+    NOTE_REFRESH otherwise, so an old "last ran" time in the note means the agent stopped.
+    """
     entries = triage.prune_entries(state.get("entries", []) + new_entries, now)
-    content = triage.render_report(entries, now)
+    state["entries"] = entries
+    last = state.get("note_updated")
+    due = not last or now - datetime.fromisoformat(last) >= NOTE_REFRESH
+    if not (new_entries or stuck or problem or due):
+        return
+    keys = [k for k in rules.get("lists", {}) if k != "meetings"]
+    content = triage.render_report(entries, now, state.get("waiting"), stuck, keys, problem)
     report = rules.get("report") or {}
     title = report.get("title", triage.DEFAULT_REPORT_TITLE)
     note_pid = report.get("project_id") or rules["lists"]["personal"]["project_id"]
@@ -161,6 +178,8 @@ def _update_report_note(tt, rules: dict, new_entries: list[dict], dry_run: bool,
         try:
             tt.update_task(note_id, state.get("note_project_id", note_pid),
                            {"title": title, "content": content, "kind": "NOTE"})
+        except TickTickAuthError:
+            raise
         except Exception as exc:
             logger.warning("Report note %s could not be updated (%s); creating a new one.", note_id, exc)
             note_id = None
@@ -168,8 +187,92 @@ def _update_report_note(tt, rules: dict, new_entries: list[dict], dry_run: bool,
         created = tt.create_task({"title": title, "content": content, "projectId": note_pid, "kind": "NOTE"})
         note_id = created.get("id")
         state["note_project_id"] = note_pid
-    state.update({"note_id": note_id, "entries": entries})
-    STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    state["note_id"] = note_id
+    state["note_updated"] = now.isoformat(timespec="minutes")
+
+
+def _file_answered(tt, task: dict, info: dict, key: str, said: str, tag: str | None, rules: dict,
+                   list_names: dict, busy: list, now: datetime, dry_run: bool) -> dict:
+    """Move (and schedule) an Inbox task whose question you answered. Returns a report entry."""
+    tid = task["id"]
+    api_pid = task.get("realProjectId") or INBOX_ID
+    decision = triage.Decision(key, f"your answer: '{said}'", "answer")
+    current = task if dry_run else tt.get_task(api_pid, tid)
+    old_tags = current.get("tags") or []
+    tags = [t for t in old_tags if t != tag]   # an answer tag has done its job
+    result = {
+        "task_id": tid, "project_id": INBOX_ID, "old_title": current.get("title", ""),
+        "title": current.get("title", ""), "description": current.get("content") or "",
+        "priority": current.get("priority", 0) or 0, "tags": tags,
+        "reasoning": "you answered the agent's question",
+        "triage": {"duration_minutes": info.get("duration"), "sport": info.get("sport")},
+    }
+    slot = None
+    try:
+        slot = _plan_slot(result, {"meeting": key == "meetings"}, current, decision, rules, busy, now)
+    except Exception as exc:
+        logger.error("Scheduling failed for task %s: %s (date left as it was).", tid, exc)
+
+    if not dry_run and (slot or tags != old_tags):
+        payload = build_update_payload(current, result["title"], result["description"], result["priority"], tags)
+        if slot:
+            payload.update(scheduler.schedule_fields(slot, scheduler.config(rules)["timezone"], current))
+        tt.update_task(tid, api_pid, payload)
+    if slot:
+        busy.append((slot.start, slot.end))
+        result["schedule_before"] = {k: current.get(k) for k in ("startDate", "dueDate", "isAllDay")}
+    entry = _apply_triage(tt, result, decision, slot, api_pid, rules, list_names, dry_run, now)
+    _log_change(current, result, dry_run=dry_run)
+    return entry
+
+
+def _check_answers(tt, raw_tasks: list[dict], state: dict, rules: dict, list_names: dict,
+                   busy: list, now: datetime, dry_run: bool) -> list[dict]:
+    """File Inbox tasks whose "which list?" question you answered with a tag or a comment.
+
+    Tasks left in Inbox already have the emoji prefix, so the normal pass skips them;
+    this pass is the only one that looks at them again.
+    """
+    waiting = state.setdefault("waiting", {})
+    inbox = {t["id"]: t for t in raw_tasks if t.get("projectId") == INBOX_ID and t.get("id")}
+    for tid in list(waiting):
+        if tid not in inbox:   # you filed, completed or deleted it yourself
+            del waiting[tid]
+    # Emoji-prefixed Inbox tasks known to have no question (e.g. tidied while triage was off)
+    not_waiting = {i for i in state.get("not_waiting", []) if i in inbox}
+    entries = []
+    for tid, task in inbox.items():
+        if tid in not_waiting or task.get("kind") == "NOTE" or not has_emoji_prefix(task.get("title", "")):
+            continue
+        api_pid = task.get("realProjectId") or INBOX_ID
+        try:
+            comments = None
+            if tid not in waiting:   # asked before answers were read, or never asked
+                comments = tt.get_comments(api_pid, tid)
+                if not triage.has_question(comments):
+                    not_waiting.add(tid)
+                    continue
+                waiting[tid] = {"title": task.get("title", ""), "asked": now.isoformat(timespec="minutes")}
+            tag = None
+            answer = triage.answer_from_tags(task.get("tags"), rules)
+            if answer:
+                tag = answer[1]
+            else:
+                if comments is None:
+                    comments = tt.get_comments(api_pid, tid)
+                answer = triage.answer_from_comments(comments, rules)
+            if answer is None:
+                continue
+            logger.info("Task %s: your answer '%s' → %s", tid, answer[1], answer[0])
+            entries.append(_file_answered(tt, task, waiting[tid], answer[0], answer[1], tag, rules,
+                                          list_names, busy, now, dry_run))
+            del waiting[tid]
+        except TickTickAuthError:
+            raise
+        except Exception as exc:
+            logger.error("Could not check or file the answer for task %s: %s", tid, exc)
+    state["not_waiting"] = sorted(not_waiting)
+    return entries
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +309,8 @@ def _now() -> datetime:
     return datetime.now().astimezone()
 
 
-def run(dry_run: bool = False) -> None:
+def run(dry_run: bool = False) -> dict:
+    """One pass. Returns {"claude_errors": n}; raises when TickTick can't be used at all."""
     logger.info("=== TickTick AI Agent starting%s ===", " (dry run)" if dry_run else "")
     now = _now()
 
@@ -223,10 +327,11 @@ def run(dry_run: bool = False) -> None:
     list_names = _list_names(rules, project_names) if rules else {}
     if rules is None:
         logger.info("No config/triage_rules.local.yaml: Inbox triage is off (Inbox tasks are only tidied).")
+    state = _load_state() if rules else {}
 
-    # 2. Initialize clients
+    # 2. Initialize clients (the SDK retries rate limits, overload and network errors itself)
     tt = TickTickClient(access_token=get_env("TICKTICK_ACCESS_TOKEN"))
-    claude = anthropic.Anthropic(api_key=get_env("ANTHROPIC_API_KEY"))
+    claude = anthropic.Anthropic(api_key=get_env("ANTHROPIC_API_KEY"), max_retries=4)
 
     # 3. Fetch tasks from allowed projects
     raw_tasks = tt.fetch_allowed_tasks(list(allowed_project_ids))
@@ -239,37 +344,48 @@ def run(dry_run: bool = False) -> None:
     if young:
         logger.info("%d new Inbox task(s) left for the next run (created < %s ago).", len(young), triage.MIN_AGE)
     logger.info("%d tasks need processing.", len(workload))
-    if not workload:
-        logger.info("Nothing to do. Exiting.")
-        _write_job_summary([], 0, len(raw_tasks), dry_run)
-        return
+
+    # Busy time for scheduling Inbox tasks: every timed task, recurring ones expanded
+    busy: list = []
+    if rules and scheduler.config(rules).get("enabled") is not False:
+        cfg = scheduler.config(rules)
+        busy = scheduler.busy_intervals(raw_tasks, now, now + timedelta(days=cfg["horizon_days"] + 1),
+                                        ZoneInfo(cfg["timezone"]))
+
+    all_results: list[dict] = []
+    report_entries: list[dict] = []
+    skipped_count = 0
+    claude_errors = 0
+
+    # 5. Inbox tasks whose question you answered (a tag or a comment)
+    if rules:
+        report_entries += _check_answers(tt, raw_tasks, state, rules, list_names, busy, now, dry_run)
 
     triage_text = examples = None
     if rules and any(t.get("projectId") == INBOX_ID for t in workload):
         triage_text = load_triage_prompt() + "\n\n" + triage.render_rules(rules, list_names)
         examples = triage.list_examples(raw_tasks, rules)
 
-    # Busy time for scheduling Inbox tasks: every timed task, recurring ones expanded
-    busy: list = []
-    if rules and scheduler.config(rules).get("enabled") is not False \
-            and any(t.get("projectId") == INBOX_ID for t in workload):
-        cfg = scheduler.config(rules)
-        busy = scheduler.busy_intervals(raw_tasks, now, now + timedelta(days=cfg["horizon_days"] + 1),
-                                        ZoneInfo(cfg["timezone"]))
-
     batches = chunk(workload, BATCH_SIZE)
-    logger.info("Processing %d batch(es) of up to %d tasks.", len(batches), BATCH_SIZE)
-
-    all_results: list[dict] = []
-    report_entries: list[dict] = []
-    skipped_count = 0
+    if batches:
+        logger.info("Processing %d batch(es) of up to %d tasks.", len(batches), BATCH_SIZE)
 
     for batch_num, batch in enumerate(batches, start=1):
         logger.info("Batch %d/%d: sending %d tasks to Claude.", batch_num, len(batches), len(batch))
         agent_inputs = [_task_to_agent_input(t, project_names, meeting_project_ids, rules is not None) for t in batch]
         sources = {a["task_id"]: a for a in agent_inputs}
-        results = call_claude(agent_inputs, system_prompt, few_shot, allowed_tags, claude, verifier_prompt,
-                              triage_text, examples)
+        try:
+            results = call_claude(agent_inputs, system_prompt, few_shot, allowed_tags, claude, verifier_prompt,
+                                  triage_text, examples)
+        except Exception as exc:
+            # One failed call must not stop the run: later batches and the report note still go ahead
+            claude_errors += 1
+            skipped_count += len(batch)
+            logger.error("Claude call for batch %d failed (%s: %s); its %d task(s) will be retried next run.",
+                         batch_num, type(exc).__name__, exc, len(batch))
+            continue
+        if not results:
+            claude_errors += 1   # nothing usable came back (already logged); retried next run
 
         for result in results:
             tid = result["task_id"]
@@ -294,6 +410,8 @@ def run(dry_run: bool = False) -> None:
                 # Optimistic concurrency check: skip if the user edited the task mid-run
                 try:
                     current = tt.get_task(api_pid, tid)
+                except TickTickAuthError:
+                    raise
                 except Exception as exc:
                     logger.error("Could not re-fetch task %s: %s. Skipping.", tid, exc)
                     skipped_count += 1
@@ -310,6 +428,8 @@ def run(dry_run: bool = False) -> None:
                     payload.update(scheduler.schedule_fields(slot, scheduler.config(rules)["timezone"], current))
                 try:
                     updated = tt.update_task(tid, api_pid, payload)
+                except TickTickAuthError:
+                    raise
                 except Exception as exc:
                     logger.error("Failed to update task %s: %s", tid, exc)
                     skipped_count += 1
@@ -333,6 +453,14 @@ def run(dry_run: bool = False) -> None:
                 try:
                     report_entries.append(
                         _apply_triage(tt, result, decision, slot, api_pid, rules, list_names, dry_run, now))
+                    if decision.target is None:   # wait for your answer (read by _check_answers)
+                        proposal = result.get("triage") or {}
+                        state.setdefault("waiting", {})[tid] = {
+                            "title": result["title"], "asked": now.isoformat(timespec="minutes"),
+                            "duration": proposal.get("duration_minutes"), "sport": proposal.get("sport") is True,
+                        }
+                except TickTickAuthError:
+                    raise
                 except Exception as exc:
                     logger.error("Triage failed for task %s: %s (task stays in Inbox).", tid, exc)
 
@@ -341,15 +469,66 @@ def run(dry_run: bool = False) -> None:
             logger.info("%s task %s: '%s' → '%s' | %s", "[dry run]" if dry_run else "Updated",
                         tid, result["old_title"], result["title"], result.get("reasoning", ""))
 
-    if rules and report_entries:
+    # Inbox tasks that should have been processed long ago (e.g. Claude keeps failing on them)
+    done_ids = {r["task_id"] for r in all_results}
+    stuck = [t.get("title", "") for t in workload
+             if t.get("projectId") == INBOX_ID and t.get("id") not in done_ids
+             and triage.old_enough(t, now, STUCK_AFTER)]
+    if stuck:
+        logger.warning("%d Inbox task(s) unprocessed for over %s: %s", len(stuck), STUCK_AFTER, stuck)
+
+    if rules:
+        problem = f"{claude_errors} Claude call(s) failed" if claude_errors else None
         try:
-            _update_report_note(tt, rules, report_entries, dry_run, now)
+            _update_report_note(tt, rules, state, report_entries, dry_run, now, stuck, problem)
+        except TickTickAuthError:
+            raise
         except Exception as exc:
             logger.error("Could not update the triage report note: %s", exc)
+        if not dry_run:
+            _save_state(state)
 
     logger.info("Done. %d tasks %s, %d skipped.",
                 len(all_results), "proposed" if dry_run else "updated", skipped_count)
     _write_job_summary(all_results, skipped_count, len(raw_tasks), dry_run)
+    return {"claude_errors": claude_errors}
+
+
+# ---------------------------------------------------------------------------
+# Health
+# ---------------------------------------------------------------------------
+
+def _alert_project() -> str:
+    rules = load_triage_rules() or {}
+    report = rules.get("report") or {}
+    return report.get("project_id") or (rules.get("lists", {}).get("personal") or {}).get("project_id") or INBOX_ID
+
+
+def _raise_alert(data: dict, now: datetime) -> None:
+    """One TickTick task with a reminder, plus a line on stderr in case TickTick itself is the problem."""
+    health.say(f"{data['failures']} runs in a row failed since {data.get('failing_since')}: {data.get('last_error')}")
+    try:
+        tt = TickTickClient(access_token=get_env("TICKTICK_ACCESS_TOKEN"))
+        pid = _alert_project()
+        tz = scheduler.config(load_triage_rules())["timezone"]
+        created = tt.create_task(health.alert_task(data, pid, now, tz))
+        data["alert"] = {"id": created.get("id"), "project_id": created.get("projectId") or pid}
+        logger.warning("Alert task created in TickTick: %s", health.ALERT_TITLE)
+    except Exception as exc:
+        data["alert"] = {"id": None}   # don't retry every run; stderr already has it
+        logger.error("Could not create the alert task in TickTick: %s", exc)
+
+
+def _close_alert(alert: dict) -> None:
+    health.say("Agent works again.")
+    if not alert.get("id"):
+        return
+    try:
+        tt = TickTickClient(access_token=get_env("TICKTICK_ACCESS_TOKEN"))
+        tt.complete_task(alert["project_id"], alert["id"])
+        logger.info("Agent works again: alert task completed.")
+    except Exception as exc:
+        logger.error("Could not complete the alert task %s: %s", alert["id"], exc)
 
 
 def main() -> None:
@@ -357,7 +536,33 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true",
                         help="Call Claude and log the proposed changes without writing to TickTick.")
     args = parser.parse_args()
-    run(dry_run=args.dry_run)
+
+    if args.dry_run:   # dry runs don't count towards health or raise alerts
+        run(dry_run=True)
+        return
+
+    health_path = LOG_DIR / "health.json"
+    data = health.load(health_path)
+    now = _now()
+    error = None
+    try:
+        stats = run()
+        if stats.get("claude_errors"):
+            error = f"{stats['claude_errors']} Claude call(s) failed (see logs/agent.log)"
+    except Exception as exc:
+        logger.exception("Run failed.")
+        error = f"{type(exc).__name__}: {exc}"
+
+    if error:
+        if health.record_failure(data, now, error):
+            _raise_alert(data, now)
+    else:
+        alert = health.record_success(data, now)
+        if alert:
+            _close_alert(alert)
+    health.save(health_path, data)
+    if error:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

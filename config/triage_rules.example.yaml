@@ -29,6 +29,14 @@ keyword_rules:
   projects: []
   personal: []
 
+# Answers to the agent's "which list?" questions: reply with a comment or add a tag.
+# Built in: the list key plus e.g. work/praca/w pracy, projects/projekt, personal/prywatne/dom.
+# Add your own words per list (matched as whole words, case and Polish letters ignored):
+answer_words:
+  work: []
+  projects: []
+  personal: []
+
 report:
   title: '🤖 Inbox triage'
   project_id: 'YOUR_PERSONAL_LIST_ID'

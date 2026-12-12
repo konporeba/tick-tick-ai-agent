@@ -4,7 +4,7 @@ Written after a code review on 2026-12-12. Grouped by goal and ordered by value 
 
 ## 1. Fix first (gaps in the current behaviour)
 
-### 1.1 Inbox questions can't be answered (Now)
+### 1.1 Inbox questions can't be answered (Done)
 A task Claude isn't sure about stays in Inbox with a `❓` question, but it also gets the emoji prefix. `filters.py` skips emoji-prefixed tasks, so the agent never looks at it again: you have to move it yourself, and unanswered questions pile up.
 **Proposal:** every run, also check emoji-prefixed Inbox tasks that carry the agent's `❓` comment. Accept an answer as:
 - a tag (`#work`, `#praca`, `#personal`, `#projects`), or
@@ -12,15 +12,18 @@ A task Claude isn't sure about stays in Inbox with a `❓` question, but it also
 
 Then file and schedule the task as usual. In the report note, list tasks waiting more than 2 days.
 
-### 1.2 One failed Claude call stops the whole run (Now)
+### 1.2 One failed Claude call stops the whole run (Done)
 `call_claude` has no `try/except` around `client.messages.create`. A network error or API overload in one batch raises out of `run()`. Later batches and the report note are then lost for that run, and `job_summary.md` isn't written.
 **Proposal:** catch `anthropic.APIError` per batch, log it, count those tasks as skipped and continue. Add one retry with a short backoff for overload (529) and rate limit (429) errors.
 
-### 1.3 Silent failures (Now)
+### 1.3 Silent failures (Done)
+Also fixed: an expired TickTick token used to look like "nothing to do", because every list read failed quietly.
+
 When the TickTick token expires or the Anthropic key runs out, the agent fails quietly in `logs/`, and new tasks stop being processed without you noticing.
 **Proposal:** a health line at the top of the `🤖 Inbox triage` note ("Last successful run: 14:20"). After N consecutive failed runs, send an alert you'll see: a TickTick task with a reminder, or an email. Also report Inbox tasks older than 1 hour that are still unprocessed.
 
-### 1.4 First live run
+### 1.4 First live run (to do on the Pi)
+Checklist: README, "6. First live run".
 The new version has only run against fakes. Run `python -m scripts.check_ticktick`, then a few `--dry-run` runs on the Pi, and review `logs/changes.jsonl` before switching to live writes.
 
 ## 2. Collect new tasks without friction

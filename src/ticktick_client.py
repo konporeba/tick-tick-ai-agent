@@ -31,6 +31,10 @@ def schedule_changes(before: dict, after: dict) -> list[str]:
     return [f for f in SCHEDULE_FIELDS if f in before and f in after and before[f] != after[f]]
 
 
+class TickTickAuthError(RuntimeError):
+    """The token was refused. Never swallowed: every later call would fail the same way."""
+
+
 class TickTickClient:
     def __init__(self, access_token: str):
         self._session = requests.Session()
@@ -42,7 +46,7 @@ class TickTickClient:
         for attempt in range(MAX_RETRIES):
             resp = self._session.request(method, url, timeout=15, **kwargs)
             if resp.status_code == 401:
-                raise RuntimeError(
+                raise TickTickAuthError(
                     "TickTick access token is invalid or expired. Create a new personal API token "
                     "(TickTick web > Settings > Account > API Token) and update TICKTICK_ACCESS_TOKEN in .env."
                 )
@@ -79,6 +83,10 @@ class TickTickClient:
         time.sleep(RATE_LIMIT_DELAY)
         return self._request("POST", f"/project/{project_id}/task/{task_id}/comment", json={"title": text})
 
+    def complete_task(self, project_id: str, task_id: str) -> dict:
+        time.sleep(RATE_LIMIT_DELAY)
+        return self._request("POST", f"/project/{project_id}/task/{task_id}/complete")
+
     def create_task(self, payload: dict) -> dict:
         time.sleep(RATE_LIMIT_DELAY)
         return self._request("POST", "/task", json=payload)
@@ -88,8 +96,13 @@ class TickTickClient:
         return self._request("POST", f"/task/{task_id}", json={**payload, "id": task_id, "projectId": project_id})
 
     def fetch_allowed_tasks(self, allowed_project_ids: list[str]) -> list[dict]:
-        """Fetch all tasks from allowed projects, returning only incomplete ones (status != 2)."""
+        """Fetch all tasks from allowed projects, returning only incomplete ones (status != 2).
+
+        A list that can't be read is logged and skipped; a refused token, or no list
+        readable at all, raises (so the run counts as failed instead of "nothing to do").
+        """
         tasks = []
+        failures = 0
         for pid in allowed_project_ids:
             try:
                 data = self.get_project_data(pid)
@@ -101,6 +114,11 @@ class TickTickClient:
                     task["projectId"] = pid
                     if task.get("status") != 2:
                         tasks.append(task)
+            except TickTickAuthError:
+                raise
             except Exception as exc:
+                failures += 1
                 logger.error("Failed to fetch tasks for project %s: %s", pid, exc)
+        if allowed_project_ids and failures == len(allowed_project_ids):
+            raise RuntimeError(f"Could not read any of the {failures} TickTick lists.")
         return tasks

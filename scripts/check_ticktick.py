@@ -49,6 +49,16 @@ def main() -> None:
 
     comments = tt.get_comments(full.get("projectId") or "inbox", sample["id"])
     print(f"✓ Comments endpoint works: {len(comments)} comment(s) on '{sample.get('title', '')}'.")
+    if comments:
+        # Answers to the agent's questions are read from "title" (or "content") and ordered by "createdTime"
+        fields = sorted(comments[0])
+        print(f"  Comment fields: {', '.join(fields)}")
+        if not ({"title", "content"} & set(fields)):
+            print("  ⚠ No 'title' or 'content' field: replies to the agent's questions can't be read.")
+        if "createdTime" not in fields:
+            print("  ⚠ No 'createdTime' field: replies are read in the order TickTick returns them.")
+    else:
+        print("  (Add a comment to that task and re-run to see the comment fields.)")
 
 
 if __name__ == "__main__":
