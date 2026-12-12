@@ -96,8 +96,10 @@ cp .env.example .env
 Add the following entry to your crontab (`crontab -e`) to run the agent every 10 minutes between 06:00 and 23:50:
 
 ```
-*/10 6-23 * * * cd /path/to/tick-tick-ai-agent && python -m src.main >> logs/agent.log 2>&1
+*/10 6-23 * * * cd /path/to/tick-tick-ai-agent && python -m src.main >> logs/cron.log 2>&1
 ```
+
+The agent writes `logs/agent.log` itself, so cron output goes to `logs/cron.log` (it only catches crashes before logging starts). If you use a virtual environment, replace `python` with its interpreter, e.g. `venv/bin/python`.
 
 To run the agent manually:
 
@@ -173,4 +175,4 @@ Using Claude Haiku 5.5 ($0.10 / $0.50 per million input/output tokens) with prom
 
 - Scheduled at `*/10 6-23` (every 10 minutes, 06:00–23:50). Adjust the hours to match your timezone.
 - Raspberry Pi cron is reliable for this workload — no cold-start delay or platform-imposed dormancy limits.
-- Logs are written to `logs/agent.log` (rotated at 1 MB, 5 files kept) and a run summary to `logs/job_summary.md` after each execution.
+- Logs are written to `logs/agent.log` (rotated at 1 MB, 5 files kept) and a run summary to `logs/job_summary.md` after each execution. Cron's own output (startup errors) goes to `logs/cron.log`.
