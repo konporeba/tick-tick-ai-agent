@@ -1,6 +1,21 @@
+import re
+
 import emoji as emoji_lib
 
 COMPLETED_STATUS = 2
+
+# A description with an online-meeting link marks a meeting, whatever list it is in.
+MEETING_LINK_RE = re.compile(
+    r"teams\.microsoft\.com|teams\.live\.com|zoom\.us|meet\.google\.com|webex\.com",
+    re.IGNORECASE,
+)
+
+
+def is_meeting(task: dict, meeting_project_ids: set) -> bool:
+    """True for tasks in a meetings list, or whose description has a meeting link."""
+    if task.get("projectId") in meeting_project_ids:
+        return True
+    return bool(MEETING_LINK_RE.search(task.get("content") or ""))
 
 
 def is_completed(task: dict) -> bool:
@@ -12,8 +27,9 @@ def has_emoji_prefix(title: str) -> bool:
     stripped = title.lstrip()
     if not stripped:
         return False
-    # Check the first few code points to handle compound emojis, ZWJ sequences, flags
-    return any(emoji_lib.emoji_count(ch) > 0 for ch in stripped[:4])
+    # emoji_list matches whole sequences (ZWJ, flags, variation selectors); the first must start at 0
+    matches = emoji_lib.emoji_list(stripped[:16])
+    return bool(matches) and matches[0]["match_start"] == 0
 
 
 def is_in_allowed_project(task: dict, allowed_project_ids: set[str]) -> bool:

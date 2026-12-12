@@ -1,0 +1,47 @@
+# Template for Inbox triage rules. Copy to config/triage_rules.local.yaml and fill in.
+# The .local.yaml file is gitignored: it holds names from your real tasks.
+#
+# How triage decides (in this order):
+#   1. A meeting signal (Teams/Zoom link, attendees) -> the meetings list.
+#   2. keyword_rules: a task containing one of these words goes to that list.
+#   3. Otherwise Claude decides using the list definitions and boundary rules below.
+#   4. If Claude is not confident, the task stays in Inbox with a question.
+
+lists:
+  work:
+    project_id: 'YOUR_WORK_LIST_ID'
+    definition: 'Everything done for my employer.'
+  projects:
+    project_id: 'YOUR_PROJECTS_LIST_ID'
+    definition: 'My own coding projects outside work: building apps, agents, websites, scripts.'
+  personal:
+    project_id: 'YOUR_PERSONAL_LIST_ID'
+    definition: 'Private life: home, health, finance, family, learning.'
+  meetings:
+    project_id: 'YOUR_MEETINGS_LIST_ID'
+    definition: 'Work meetings, usually copied from Outlook.'
+
+boundary_rules:
+  - 'Who the task is for decides the list, not whether it involves code.'
+
+keyword_rules:
+  work: []
+  projects: []
+  personal: []
+
+report:
+  title: '🤖 Inbox triage'
+  project_id: 'YOUR_PERSONAL_LIST_ID'
+
+# Inbox tasks that get filed also get a time slot (the planner's rules). Everything below is optional;
+# these are the defaults. Set enabled: false to file tasks without scheduling them.
+scheduling:
+  enabled: true
+  timezone: 'Europe/Warsaw'
+  horizon_days: 14          # how far ahead to look for a free slot
+  buffer_minutes: 15        # never schedule sooner than this from now
+  workdays: [0, 1, 2, 3, 4] # Monday = 0
+  work: [['08:00', '12:30'], ['13:00', '17:00']]          # lunch 12:30–13:00 stays free
+  personal_workday: [['17:00', '22:00']]
+  personal_weekend: [['08:00', '22:00']]
+  # 06:00–08:00 is left out on purpose: it is kept for workouts, which you schedule yourself

@@ -19,3 +19,9 @@ logs/
 .vscode/
 .idea/
 *.swp
+
+# Run marker from the old GitHub Actions setup
+.last_run
+
+# Personal triage rules (derived from real tasks; never commit, repo is public)
+*.local.yaml

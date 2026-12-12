@@ -1,152 +1,261 @@
-# Few-shot examples injected into every Claude API call as user/assistant message pairs.
-# These teach the model the expected behavior across key scenarios.
+# Few-shot examples injected into every Claude call as user/assistant message pairs.
+# `raw` is what Claude sees for one task; `expected` is the proposal Claude returns.
+# Code assembles the final title ("<emoji> <title>") and description ("<body>\n---\n*kw • kw*").
+#
+# Titles and descriptions are improved, but nothing is added that the task does not say.
 
-- scenario: 'empty_description_polish'
+- scenario: empty_description_stays_empty_polish
   raw:
-    project_id: 'proj_001'
-    task_id: 'task_001'
-    title: 'Przygotować raport kwartalny'
+    task_id: task_001
+    list: 🎯WORK TASKS
+    meeting: false
+    title: Przygotować raport kwartalny
     description: ''
     priority: 0
     tags: []
+    in_inbox: false
   expected:
-    project_id: 'proj_001'
-    task_id: 'task_001'
-    title: '📊 Przygotowanie raportu kwartalnego'
-    description: |
-      Zebranie danych sprzedażowych, finansowych i operacyjnych z ostatnich trzech miesięcy. Przygotowanie
-      wizualizacji kluczowych wskaźników (KPI) i porównanie z poprzednim kwartałem. Uwzględnienie
-      podsumowania wykonanych działań oraz planu na następny kwartał.
-      ---
-      *raport • analiza • dane kwartalne • finanse*
+    task_id: task_001
+    emoji: 📊
+    title: Przygotować raport kwartalny
+    description_mode: unchanged
+    description_body: ''
+    keywords:
+    - raport
+    - kwartał
+    - analiza
     priority: 3
     tags:
-      - '📊-reporting'
-    reasoning: 'Added emoji, generated description in Polish covering data gathering and KPI comparison, set priority to 3 (project deliverable), assigned relevant tags.'
-
-- scenario: 'verbose_description_english'
+    - 📊-reporting
+    reasoning: 'Title already clear, kept as written. No description given, so none added. Quarterly report is a deliverable: priority 3.'
+    target_list: work
+    list_confidence: high
+    list_reason: ''
+    question: ''
+    duration_minutes: 0
+    sport: false
+- scenario: vague_personal_task_not_expanded
   raw:
-    project_id: 'proj_002'
-    task_id: 'task_002'
-    title: 'review the new automation dashboard we discussed last week with the team'
-    description: 'so basically last week in the meeting we talked about this new dashboard that the team built and I said I would take a look at it and give some feedback on the design and whether the metrics being shown are actually the right ones and also if the filters work correctly and if the layout makes sense for the people who will be using it on a daily basis and there might be some issues with the mobile view too'
-    priority: 0
-    tags:
-      - '⚙️-automation'
-  expected:
-    project_id: 'proj_002'
-    task_id: 'task_002'
-    title: '🔍 Review new automation dashboard'
-    description: |
-      Review the automation dashboard built by the team. Evaluate: metric relevance, filter
-      functionality, layout usability for daily users, and mobile view rendering. Provide
-      structured feedback on design and data presentation.
-      ---
-      *dashboard • review • automation • UX*
-    priority: 1
-    tags:
-      - '⚙️-automation'
-      - '📊-reporting'
-    reasoning: "Shortened title to under 60 chars, rewrote description removing rambling while preserving all key review points, kept existing tag and added '📊-reporting' (dashboard review), set priority to 1 (routine review task)."
-
-- scenario: 'preserve_existing_priority'
-  raw:
-    project_id: 'proj_003'
-    task_id: 'task_003'
-    title: "research competitors' pricing models"
-    description: ''
-    priority: 5
-    tags: []
-  expected:
-    project_id: 'proj_003'
-    task_id: 'task_003'
-    title: "🔎 Research competitors' pricing models"
-    description: |
-      Identify the top 5–10 direct competitors and document their pricing tiers, packaging,
-      and any public discounts or freemium offers. Note positioning strategies (value-based,
-      usage-based, flat-rate) and compare against current offering. Summarize findings in a
-      brief competitive matrix.
-      ---
-      *pricing • competitive research • strategy • analytics*
-    priority: 5
-    tags:
-      - '📊-reporting'
-    reasoning: 'Added emoji, generated description with concrete research steps. Kept priority at 5 as explicitly set by the user — no override despite heuristics suggesting lower.'
-
-- scenario: 'high_priority_urgency'
-  raw:
-    project_id: 'proj_004'
-    task_id: 'task_004'
-    title: 'fix broken Fabriq integration ASAP'
-    description: 'Production is affected — the Fabriq sync has been failing since this morning and users cannot push updates from the factory floor. Need to investigate the API connector and check if there was a breaking change in the last deployment.'
-    priority: 0
-    tags: []
-  expected:
-    project_id: 'proj_004'
-    task_id: 'task_004'
-    title: '🚨 Fix broken Fabriq integration'
-    description: |
-      Production outage: Fabriq sync has been failing since this morning, blocking users from
-      pushing factory floor updates. Investigate the API connector for breaking changes introduced
-      in the last deployment. Check API logs, compare connector config against Fabriq changelog,
-      and roll back or patch as needed.
-      ---
-      *fabriq • integration • production outage • automation*
-    priority: 5
-    tags:
-      - '🧩-systems'
-      - '⚙️-automation'
-    reasoning: "Set priority to 5 — production is affected and 'ASAP' is an explicit urgency signal. Rewrote description to include clear investigation steps. Added 🧩-systems (Fabriq platform) and ⚙️-automation (sync integration) tags."
-
-- scenario: 'personal_lifestyle_task'
-  raw:
-    project_id: 'proj_005'
-    task_id: 'task_005'
-    title: 'find a good gym nearby'
+    task_id: task_002
+    list: Inbox
+    meeting: false
+    title: find a good gym nearby
     description: ''
     priority: 0
     tags: []
+    in_inbox: true
   expected:
-    project_id: 'proj_005'
-    task_id: 'task_005'
-    title: '🏋️ Find a good gym nearby'
-    description: |
-      Search for gyms within a reasonable commute (under 20 minutes). Compare membership fees,
-      available equipment, group classes, and opening hours. Check reviews on Google Maps or
-      similar. Consider a free trial before committing.
-      ---
-      *gym • fitness • health • sport*
+    task_id: task_002
+    emoji: 🏋️
+    title: Find a good gym nearby
+    description_mode: unchanged
+    description_body: ''
+    keywords:
+    - gym
+    - fitness
+    - sport
     priority: 1
     tags:
-      - '❤️-health'
-    reasoning: 'Added emoji, generated practical description with comparison criteria, set priority to 1 (personal non-urgent task), assigned ❤️-health tag (fitness).'
-
-- scenario: 'user_listed_subtasks_become_checkboxes'
+    - ❤️-health
+    reasoning: 'Capitalised the title. No description given, so none added. Personal, no deadline: priority 1. Looking for a gym is not a workout itself, so sport is false.'
+    target_list: personal
+    list_confidence: high
+    list_reason: personal fitness
+    question: ''
+    duration_minutes: 60
+    sport: false
+- scenario: quick_note_title_improved
   raw:
-    project_id: 'proj_006'
-    task_id: 'task_006'
-    title: 'Deploy new release to production'
+    task_id: task_007
+    list: Inbox
+    meeting: false
+    title: mleko chleb jajka
+    description: ''
+    priority: 0
+    tags: []
+    in_inbox: true
+  expected:
+    task_id: task_007
+    emoji: 🛒
+    title: Kupić mleko, chleb i jajka
+    description_mode: unchanged
+    description_body: ''
+    keywords:
+    - zakupy
+    - spożywcze
+    priority: 1
+    tags:
+    - 🏠-home
+    reasoning: Turned the quick note into a clear task; buying is the obvious action for a grocery list. No description given, so none added.
+    target_list: personal
+    list_confidence: high
+    list_reason: zakupy domowe
+    question: ''
+    duration_minutes: 30
+    sport: false
+- scenario: rambling_description_cleaned_without_additions
+  raw:
+    task_id: task_003
+    list: 🎯WORK TASKS
+    meeting: false
+    title: review the new automation dashboard we discussed last week with the team
+    description: so basically last week in the meeting we talked about this new dashboard that the team built and I said I would take a look at it and give some feedback on the design and whether the metrics being shown are actually the right ones and also if the filters work correctly and if the layout makes sense for the people who will be using it on a daily basis and there might be some issues with the mobile view too
+    priority: 0
+    tags:
+    - ⚙️-automation
+    in_inbox: false
+  expected:
+    task_id: task_003
+    emoji: 🔍
+    title: Review the new automation dashboard
+    description_mode: cleaned
+    description_body: 'Give the team feedback on the dashboard they built: design, whether the metrics shown are the right ones, whether the filters work, whether the layout makes sense for daily users, and possible issues with the mobile view.'
+    keywords:
+    - dashboard
+    - review
+    - feedback
+    priority: 1
+    tags:
+    - ⚙️-automation
+    - 📊-reporting
+    reasoning: Shortened the title. Condensed the rambling description and kept every point the user listed, adding nothing. Kept the existing tag and added reporting.
+    target_list: work
+    list_confidence: high
+    list_reason: ''
+    question: ''
+    duration_minutes: 0
+    sport: false
+- scenario: user_priority_kept_urgent_task_not_expanded
+  raw:
+    task_id: task_004
+    list: 🎯WORK TASKS
+    meeting: false
+    title: fix broken Fabriq integration ASAP
+    description: Production is affected — the Fabriq sync has been failing since this morning and users cannot push updates from the factory floor. Need to investigate the API connector and check if there was a breaking change in the last deployment.
+    priority: 3
+    tags: []
+    in_inbox: false
+  expected:
+    task_id: task_004
+    emoji: 🚨
+    title: Fix broken Fabriq integration
+    description_mode: unchanged
+    description_body: ''
+    keywords:
+    - Fabriq
+    - integration
+    - production
+    priority: 3
+    tags:
+    - 🧩-systems
+    - ⚙️-automation
+    reasoning: Removed "ASAP" from the title. The description is already clear, so it stays as written. The user set priority 3, so it is kept even though the task sounds urgent.
+    target_list: work
+    list_confidence: high
+    list_reason: ''
+    question: ''
+    duration_minutes: 0
+    sport: false
+- scenario: user_listed_steps_become_checklist
+  raw:
+    task_id: task_005
+    list: 🎯WORK TASKS
+    meeting: false
+    title: Deploy new release to production
     description: 'Before deploying: 1. Run full test suite, 2. Update CHANGELOG, 3. Bump version in package.json, 4. Build Docker image and push to registry, 5. Apply DB migrations, 6. Monitor error rate for 30 min post-deploy'
     priority: 3
     tags:
-      - '🧩-systems'
+    - 🧩-systems
+    in_inbox: false
   expected:
-    project_id: 'proj_006'
-    task_id: 'task_006'
-    title: '🚀 Deploy new release to production'
-    description: |
-      Pre-deployment checklist:
+    task_id: task_005
+    emoji: 🚀
+    title: Deploy new release to production
+    description_mode: checklist
+    description_body: 'Before deploying:
+
 
       - [ ] Run full test suite
+
       - [ ] Update CHANGELOG
+
       - [ ] Bump version in package.json
+
       - [ ] Build Docker image and push to registry
+
       - [ ] Apply DB migrations
-      - [ ] Monitor error rate for 30 min post-deploy
-      ---
-      *deployment • release • automation • work*
+
+      - [ ] Monitor error rate for 30 min post-deploy'
+    keywords:
+    - deployment
+    - release
+    - checklist
     priority: 3
     tags:
-      - '🧩-systems'
-      - '⚙️-automation'
-    reasoning: 'User explicitly listed 6 numbered steps — converted to checkboxes for in-app tracking. Priority and existing tag preserved. Added automation tag.'
+    - 🧩-systems
+    - ⚙️-automation
+    reasoning: The user listed six steps, so they became checklist items; no step was added. Priority and existing tag kept.
+    target_list: work
+    list_confidence: high
+    list_reason: ''
+    question: ''
+    duration_minutes: 0
+    sport: false
+- scenario: meeting_left_exactly_as_placed
+  raw:
+    task_id: task_006
+    list: 💼WORK MEETINGS
+    meeting: true
+    title: OPS Weekly Meeting - Sala 2.14
+    description: 'Microsoft Teams meeting. Join: https://teams.microsoft.com/l/meetup-join/abc123'
+    priority: 0
+    tags: []
+    in_inbox: false
+  expected:
+    task_id: task_006
+    emoji: 👥
+    title: OPS Weekly Meeting - Sala 2.14
+    description_mode: unchanged
+    description_body: ''
+    keywords:
+    - OPS
+    - spotkanie
+    - weekly
+    priority: 0
+    tags:
+    - 🧩-systems
+    reasoning: 'Meeting: title, description and priority kept exactly as placed. Only emoji and tag chosen.'
+    target_list: meetings
+    list_confidence: high
+    list_reason: ''
+    question: ''
+    duration_minutes: 0
+    sport: false
+- scenario: inbox_unclear_stays_with_question
+  raw:
+    task_id: task_008
+    list: Inbox
+    meeting: false
+    in_inbox: true
+    title: zadzwonić do Marka
+    description: ''
+    priority: 0
+    tags: []
+  expected:
+    task_id: task_008
+    emoji: 📞
+    title: Zadzwonić do Marka
+    description_mode: unchanged
+    description_body: ''
+    keywords:
+    - telefon
+    - Marek
+    priority: 1
+    tags: []
+    reasoning: Capitalised the title. Nothing says whether this is work or private, so the list is left open.
+    target_list: inbox
+    list_confidence: low
+    list_reason: ''
+    question: Prywatnie czy w pracy? O czym rozmowa?
+    duration_minutes: 15
+    sport: false
