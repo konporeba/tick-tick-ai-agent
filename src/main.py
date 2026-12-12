@@ -32,13 +32,15 @@ LOG_DIR = Path(__file__).parent.parent / "logs"
 LOG_DIR.mkdir(exist_ok=True)
 STATE_PATH = LOG_DIR / "triage_state.json"
 
+_handlers: list[logging.Handler] = [
+    RotatingFileHandler(LOG_DIR / "agent.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8"),
+]
+if sys.stdout.isatty():   # print when run by hand; under cron, agent.log is enough
+    _handlers.append(logging.StreamHandler(sys.stdout))
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        RotatingFileHandler(LOG_DIR / "agent.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8"),
-    ],
+    handlers=_handlers,
 )
 logger = logging.getLogger(__name__)
 
