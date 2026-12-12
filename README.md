@@ -19,6 +19,10 @@ The emoji prefix is the idempotency marker: once a task has been processed, it w
 - **Times and durations are never changed, except when an Inbox task is filed.** Every other update sends `startDate`, `dueDate`, `isAllDay`, `timeZone`, `reminders` and `repeatFlag` back exactly as they are in TickTick, and the agent logs an error if they differ after the update. Only an Inbox task without a time, being moved to a list, gets a slot (see below); a task that already has a time, any meeting and any task outside the Inbox keep theirs.
 - **User choices are kept.** A non-zero priority set by the user is never changed; existing tags are never removed.
 
+### Tags
+
+Tags are emoji tags (e.g. `📊-reporting`, `🏠-home`, `❤️-health`) defined in `config/allowed_tags.yaml`. Each tag maps to a short description of which tasks belong under it; the descriptions are added to the system prompt, so to change how Claude tags tasks, edit the description, not the prompt. Tag names must match TickTick exactly (no spaces; emoji and label joined with a hyphen).
+
 Each time a guard overrides Claude, it is logged and listed in `logs/job_summary.md`. Every change (also in dry runs) is appended to `logs/changes.jsonl` with the task before and after, for review and undo.
 
 ## Inbox triage
@@ -135,9 +139,12 @@ scripts/
 tests/
   test_filters.py             Unit tests for filtering logic
   test_agent.py               Unit tests for prompt assembly, guards and update payloads
+  test_triage.py              Unit tests for Inbox triage decisions
+  test_scheduler.py           Unit tests for time slots and busy-time detection
+  test_main_flow.py           Tests for the full run (dry run, moves, comments)
   run_eval.py                 Eval runner: structural assertions + LLM-as-judge
 config/
-  allowed_tags.yaml           Allowed tag vocabulary
+  allowed_tags.yaml           Allowed emoji tags, each with guidance on which tasks belong under it
   allowed_projects.yaml       Project IDs the agent is permitted to touch (and which list holds meetings)
   triage_rules.example.yaml   Template for Inbox triage rules (copy to triage_rules.local.yaml)
 ```
@@ -145,7 +152,7 @@ config/
 ## Running tests
 
 ```bash
-pytest tests/test_filters.py tests/test_agent.py -v
+pytest tests/ -v
 ```
 
 ## Running the evaluation
@@ -175,4 +182,4 @@ Using Claude Haiku 5.5 ($0.10 / $0.50 per million input/output tokens) with prom
 
 - Scheduled at `*/10 6-23` (every 10 minutes, 06:00–23:50). Adjust the hours to match your timezone.
 - Raspberry Pi cron is reliable for this workload — no cold-start delay or platform-imposed dormancy limits.
-- Logs are written to `logs/agent.log` (rotated at 1 MB, 5 files kept) and a run summary to `logs/job_summary.md` after each execution. Cron's own output (startup errors) goes to `logs/cron.log`.
+- Logs are written to `logs/agent.log` (rotated at 1 MB, 5 files kept) and a run summary to `logs/job_summary.md` after each execution. Log lines are also printed to the screen only when you run the agent by hand in a terminal; under cron they go to `agent.log` only, so `logs/cron.log` holds just crashes that happen before or outside logging.
