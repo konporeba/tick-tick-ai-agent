@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.filters import has_emoji_prefix, is_completed, filter_tasks, COMPLETED_STATUS
+from src.filters import has_emoji_prefix, is_completed, is_meeting, filter_tasks, COMPLETED_STATUS
 
 
 class TestHasEmojiPrefix:
@@ -104,3 +104,23 @@ class TestFilterTasks:
         # Task that is both completed AND in allowed project — still filtered
         tasks = [self._task(status=2, projectId="proj_A")]
         assert filter_tasks(tasks, self.ALLOWED) == []
+
+
+class TestIsMeeting:
+    MEETINGS = {"meet_proj"}
+
+    def test_task_in_meetings_list(self):
+        assert is_meeting({"projectId": "meet_proj", "content": ""}, self.MEETINGS) is True
+
+    def test_teams_link_in_other_list(self):
+        task = {"projectId": "personal", "content": "Join https://teams.microsoft.com/l/meetup-join/1"}
+        assert is_meeting(task, self.MEETINGS) is True
+
+    def test_zoom_link(self):
+        assert is_meeting({"projectId": "x", "content": "https://zoom.us/j/123"}, self.MEETINGS) is True
+
+    def test_plain_task_is_not_meeting(self):
+        assert is_meeting({"projectId": "x", "content": "Buy milk"}, self.MEETINGS) is False
+
+    def test_missing_content(self):
+        assert is_meeting({"projectId": "x", "content": None}, self.MEETINGS) is False

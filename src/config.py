@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import yaml
 from pathlib import Path
@@ -40,4 +42,23 @@ def load_few_shot_examples() -> list[dict]:
 def load_system_prompt() -> str:
     path = BASE_DIR / "prompts" / "system_prompt.md"
     with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def load_verifier_prompt() -> str:
+    path = BASE_DIR / "prompts" / "verifier_prompt.md"
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def load_triage_rules() -> dict | None:
+    """Personal triage rules (config/triage_rules.local.yaml). None disables Inbox triage."""
+    path = BASE_DIR / "config" / "triage_rules.local.yaml"
+    if not path.exists():
+        return None
+    return _load_yaml(path)
+
+
+def load_triage_prompt() -> str:
+    with open(BASE_DIR / "prompts" / "triage_prompt.md", "r", encoding="utf-8") as f:
         return f.read()

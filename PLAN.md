@@ -1,3 +1,5 @@
+> **Historical document.** This is the original build plan (GitHub Actions, Haiku 4.5). The agent now runs on a Raspberry Pi via cron; see README.md for the current design.
+
 # TickTick AI Agent — Development Plan
 
 ## 1. Project Overview

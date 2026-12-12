@@ -1,18 +1,19 @@
 # Only tasks in projects listed here will be considered for processing.
 # Project IDs come from the TickTick /project endpoint (or from the URL in the web app).
-# The Inbox has a special ID — fetch it once via the user info endpoint or find it in the
-# TickTick web app URL when viewing Inbox, then hardcode it here.
+# Names should match TickTick; the agent shows them to Claude as the task's list.
+#
+# role: meetings  -> tasks in this list are treated as fixed meetings: title wording,
+#                    description, priority and all time fields are never changed
+#                    (only the emoji prefix and tags are added).
 allowed_projects:
   - id: 'inbox'
     name: 'Inbox'
   - id: '5ba3e3bb53c24db00e47f70a'
-    name: 'Work'
+    name: '🎯WORK TASKS'
   - id: '5ba3e3d753c24db00e47f70d'
-    name: 'Personal'
+    name: '🏠PERSONAL'
   - id: '721a4bd89a502ff0442260e8'
-    name: 'Meetings'
+    name: '💼WORK MEETINGS'
+    role: meetings
   - id: '68e67b718f086b6f783db7de'
-    name: 'Projects'
-  # Add more project IDs as needed:
-  # - id: "PLACEHOLDER_PROJECT_ID_2"
-  #   name: "Work"
+    name: '💡PROJECTS'

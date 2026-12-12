@@ -8,6 +8,28 @@ BASE_URL = "https://api.ticktick.com/open/v1"
 RATE_LIMIT_DELAY = 0.2  # seconds between update calls
 MAX_RETRIES = 3
 
+# Time fields the agent never changes. Every update sends them back exactly as
+# they are in TickTick, so an update can never move, resize or reschedule a task.
+SCHEDULE_FIELDS = ("startDate", "dueDate", "isAllDay", "timeZone", "reminders", "repeatFlag")
+
+
+def build_update_payload(current: dict, title: str, content: str, priority: int, tags: list[str]) -> dict:
+    payload = {"title": title, "content": content, "priority": priority, "tags": tags}
+    for field in SCHEDULE_FIELDS:
+        if field in current:
+            payload[field] = current[field]
+    return payload
+
+
+def task_version(task: dict):
+    """A value that changes whenever the task is edited: etag if TickTick returns one, else modifiedTime."""
+    return task.get("etag") or task.get("modifiedTime")
+
+
+def schedule_changes(before: dict, after: dict) -> list[str]:
+    """Names of time fields that differ between two versions of a task (fields missing on either side are skipped)."""
+    return [f for f in SCHEDULE_FIELDS if f in before and f in after and before[f] != after[f]]
+
 
 class TickTickClient:
     def __init__(self, access_token: str):
@@ -21,9 +43,8 @@ class TickTickClient:
             resp = self._session.request(method, url, timeout=15, **kwargs)
             if resp.status_code == 401:
                 raise RuntimeError(
-                    "TickTick access token is invalid or expired. "
-                    "Re-run get_refresh_token.py to obtain a new one, "
-                    "then update TICKTICK_ACCESS_TOKEN in .env / GitHub Actions secrets."
+                    "TickTick access token is invalid or expired. Create a new personal API token "
+                    "(TickTick web > Settings > Account > API Token) and update TICKTICK_ACCESS_TOKEN in .env."
                 )
             if resp.status_code == 429:
                 wait = 2 ** attempt
@@ -43,6 +64,25 @@ class TickTickClient:
     def get_task(self, project_id: str, task_id: str) -> dict:
         return self._request("GET", f"/project/{project_id}/task/{task_id}")
 
+    def move_tasks(self, moves: list[dict]) -> list[dict]:
+        """Move tasks between lists. Each move: {"taskId", "fromProjectId", "toProjectId"}.
+
+        Returns [{"id", "etag"}, ...]. The task keeps its dates, times and duration.
+        """
+        time.sleep(RATE_LIMIT_DELAY)
+        return self._request("POST", "/task/move", json=moves)
+
+    def get_comments(self, project_id: str, task_id: str) -> list[dict]:
+        return self._request("GET", f"/project/{project_id}/task/{task_id}/comments") or []
+
+    def add_comment(self, project_id: str, task_id: str, text: str) -> dict:
+        time.sleep(RATE_LIMIT_DELAY)
+        return self._request("POST", f"/project/{project_id}/task/{task_id}/comment", json={"title": text})
+
+    def create_task(self, payload: dict) -> dict:
+        time.sleep(RATE_LIMIT_DELAY)
+        return self._request("POST", "/task", json=payload)
+
     def update_task(self, task_id: str, project_id: str, payload: dict) -> dict:
         time.sleep(RATE_LIMIT_DELAY)
         return self._request("POST", f"/task/{task_id}", json={**payload, "id": task_id, "projectId": project_id})
@@ -55,6 +95,9 @@ class TickTickClient:
                 data = self.get_project_data(pid)
                 project_tasks = data.get("tasks", [])
                 for task in project_tasks:
+                    # The Inbox is configured as "inbox" but tasks carry the real id
+                    # ("inbox<number>"); keep it for moves and comments.
+                    task["realProjectId"] = task.get("projectId") or pid
                     task["projectId"] = pid
                     if task.get("status") != 2:
                         tasks.append(task)
