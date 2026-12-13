@@ -4,7 +4,7 @@ A Python agent that runs on a Raspberry Pi via cron, fetches unprocessed tasks f
 
 ## How it works
 
-1. Fetches tasks from allowed TickTick projects every 10 minutes.
+1. Fetches tasks from allowed TickTick projects every 2 minutes.
 2. Filters out completed tasks and tasks already processed (identified by an emoji prefix in the title).
 3. Sends unprocessed tasks to Claude in batches of up to 10. Claude returns a *proposal* per task in a JSON schema the API enforces (tags and priorities can only be allowed values).
 4. Code assembles the final task from the proposal and applies the guards below; changed titles and descriptions are checked by a second Claude call.
@@ -29,7 +29,7 @@ Each time a guard overrides Claude, it is logged and listed in `logs/job_summary
 
 Capture tasks quickly into the Inbox; the agent files them. It is switched on by `config/triage_rules.local.yaml` (copy `config/triage_rules.example.yaml`; the `.local` file is gitignored because it contains names from your real tasks).
 
-For each Inbox task that is at least 10 minutes old (so you can finish typing), after tidying it:
+A new Inbox task is picked up once it hasn't changed for 2 minutes (so you can finish typing), usually within 2–4 minutes of capture. The agent uses TickTick's modified time; if TickTick doesn't send one, it waits 2 minutes from when it first saw that version of the task. After tidying the task:
 
 1. A meeting (meetings list rule or a Teams/Zoom/Meet/Webex link) goes to the meetings list.
 2. If the task contains a `keyword_rules` word for exactly one list, it goes there.
@@ -63,6 +63,44 @@ The comment on the task says when it was scheduled and that the length is an est
 
 The agent only sees TickTick. Outlook meetings block time only once they are in the meetings list; events from calendars subscribed in TickTick are not read.
 
+### Ways to capture
+
+- **Type or dictate into the Inbox** in any TickTick app.
+- **Forward an email** to your TickTick address (web app > Settings > Account > "Add tasks by email"; it looks like `todo+xxxxxxx@mail.ticktick.com`). Save it as a contact in Outlook and on your phone. The subject becomes the task, the body its description.
+- **Meeting action items** from Wispr Flow arrive in the Inbox by themselves (see "Meeting action items" below).
+
+### Forwarded emails
+
+Before Claude sees an emailed Inbox task, code cleans it (`src/emails.py`):
+
+- **Title:** `FW:`, `Fwd:`, `RE:`, `PD:`, `ODP:` and `WG:` prefixes are removed.
+- **Description:** keeps your own note above the forward, one `📧 sender · date` line, and the forwarded message with its links and numbers.
+- **Removed:** signatures (yours and the sender's), "Sent from my iPhone", external-sender banners, legal disclaimers, image placeholders and the older quoted thread.
+
+The original text stays in `logs/changes.jsonl`. This is done in code rather than by Claude because the guards reject any rewrite that drops a number, and signatures are full of phone numbers.
+
+An email counts as forwarded when its subject has a forward prefix or its body has a `From:`/`Od:` … `Subject:`/`Temat:` header block. A sign-off such as "Pozdrawiam" is cut only when at most 15 lines follow it, so a long message is never cut short. Forwarded meeting invites (a Teams link or "Meeting ID") are never cleaned, because their join details sit where a signature would.
+
+### Outlook calendar as busy time
+
+Set `OUTLOOK_ICS_URL` in `.env` to your calendar's published ICS link, and the scheduler avoids every Outlook meeting, not only those in the meetings list.
+
+- **Get the link:** Outlook on the web > Settings > Calendar > Shared calendars > Publish a calendar. Choose your calendar and "Can view when I'm busy" (enough, and titles stay private), then Publish and copy the **ICS** link. If your company has switched publishing off, the option isn't there; ask IT, or keep copying meetings into the meetings list.
+- **Check it:** `python -m scripts.check_calendar` lists the busy blocks for the next 7 days. Compare them with Outlook.
+- **What blocks time:** busy and tentative meetings, including every occurrence of a recurring one. Out-of-office all-day events block the whole day. Free and cancelled events, and other all-day items, don't.
+- **Privacy:** only start and end times are used. The link is a secret, because anyone with it can see your calendar.
+- **Downloads and outages:** the calendar is downloaded at most every 15 minutes. If a download fails, the last copy (up to 24 hours old) is used. Without one, scheduling uses TickTick tasks only, and the report note shows "Outlook calendar not read".
+
+### Meeting action items (Wispr Flow)
+
+A scheduled Claude task, separate from the Pi, reads new Wispr Flow meeting notes and creates an Inbox task for each action item you own. Its instructions are in `routines/meeting_action_items.md`. It runs in the cloud because Wispr Flow is reachable only through its Claude connector.
+
+- **Tasks:** each task is the action item in the meeting's language, with the meeting title, date and notes link in the description. Nothing is added.
+- **Which items:** in your own meetings, items assigned to you and items with no owner. In notes shared by others, only items that name you. Unclear items are listed in the log note instead of becoming tasks.
+- **No repeats:** every meeting is processed once, recorded in the TickTick note `🤖 Meeting action items`.
+- **After that:** the Pi agent tidies, files and schedules the tasks like anything else in the Inbox.
+- **Limits:** Wispr Flow must have finished the notes (finalized). Only meetings from the last 30 days are readable on your current Wispr Flow plan, which is enough for new meetings.
+
 ### Report note
 
 The agent also keeps one TickTick note, `🤖 Inbox triage`, with the moves and scheduled times of the last 7 days, so a scheduled planner (e.g. a Claude skill using the TickTick MCP) can include them in its report. At the top it shows:
@@ -75,7 +113,7 @@ The agent also keeps one TickTick note, `🤖 Inbox triage`, with the moves and 
 
 - **One failed Claude call doesn't stop the run.** The SDK retries rate limits, overload and network errors itself. If a batch still fails, it is logged and its tasks are retried on the next run, while the other batches and the report note go ahead.
 - **A refused TickTick token fails the run** instead of looking like "nothing to do". The same applies when no list can be read.
-- **After 3 failed runs in a row** (30 minutes), the agent creates one high-priority TickTick task, `⚠️ TickTick agent is failing`, with a reminder and the last error. It also prints one line to stderr, which cron writes to `logs/cron.log`. If the problem is the TickTick token, the task can't be created, so for an email too, add `MAILTO=you@example.com` at the top of your crontab (the Pi needs a working mail setup, e.g. `msmtp`).
+- **After failing for 30 minutes** (at least 3 runs in a row), the agent creates one high-priority TickTick task, `⚠️ TickTick agent is failing`, with a reminder and the last error. It also prints one line to stderr, which cron writes to `logs/cron.log`. If the problem is the TickTick token, the task can't be created, so for an email too, add `MAILTO=you@example.com` at the top of your crontab (the Pi needs a working mail setup, e.g. `msmtp`).
 - **When a run succeeds again,** the alert task is completed automatically.
 
 Counters are kept in `logs/health.json`. Dry runs don't count.
@@ -118,14 +156,17 @@ cp .env.example .env
 |---|---|
 | `TICKTICK_ACCESS_TOKEN` | Personal API token (or an OAuth access token) |
 | `ANTHROPIC_API_KEY` | Your Anthropic API key |
+| `OUTLOOK_ICS_URL` | Optional: published Outlook calendar (ICS) link, see "Outlook calendar as busy time" |
 
 ### 5. Schedule with cron
 
-Add the following entry to your crontab (`crontab -e`) to run the agent every 10 minutes between 06:00 and 23:50:
+Add the following entry to your crontab (`crontab -e`) to run the agent every 2 minutes between 06:00 and 23:58:
 
 ```
-*/10 6-23 * * * cd /path/to/tick-tick-ai-agent && python -m src.main >> logs/cron.log 2>&1
+*/2 6-23 * * * cd /path/to/tick-tick-ai-agent && python -m src.main >> logs/cron.log 2>&1
 ```
+
+A run with nothing new makes a few TickTick reads and no Claude call, so frequent runs cost nothing. Replies to the agent's questions are read every 10 minutes, the Outlook calendar is downloaded at most every 15, and the report note is rewritten at most hourly unless something changed. If a run is still going when the next one starts (many tasks, a slow API), the new one skips itself.
 
 The agent writes `logs/agent.log` itself, so cron output goes to `logs/cron.log` (it only catches crashes before logging starts). If you use a virtual environment, replace `python` with its interpreter, e.g. `venv/bin/python`.
 
@@ -146,7 +187,8 @@ python -m src.main --dry-run
 Before you enable the cron job:
 
 1. Run `python -m scripts.check_ticktick` and fix anything marked ✗ or ⚠.
-2. Put a few test tasks in Inbox: one clear (`kupić mleko`), one ambiguous (`zadzwonić do Marka`) and one meeting with a Teams link. Wait 10 minutes.
+2. Put a few test tasks in Inbox: one clear (`kupić mleko`), one ambiguous (`zadzwonić do Marka`) and one meeting with a Teams link. Forward one real email with a signature to your TickTick address. Wait 2 minutes.
+   If you set `OUTLOOK_ICS_URL`, run `python -m scripts.check_calendar` too.
 3. Run `python -m src.main --dry-run` and read `logs/agent.log` and `logs/changes.jsonl`. Check the titles, chosen lists and time slots.
 4. Run `python -m src.main` once and check the tasks, comments and the `🤖 Inbox triage` note in TickTick.
 5. Reply `praca` to the question on the ambiguous task, run again, and check that it moved.
@@ -162,6 +204,10 @@ src/
   filters.py                  Task filtering (emoji, completed, allowlist, meetings)
   triage.py                   Inbox triage decisions, answers to questions, comments and the report note
   health.py                   Failed-run counter and the alert task
+  emails.py                   Cleans forwarded emails (signatures, disclaimers, quoted thread)
+  calendar_busy.py            Busy time from the Outlook ICS link
+routines/
+  meeting_action_items.md     Instructions for the scheduled Claude task that collects meeting action items
   scheduler.py                Time slots for filed Inbox tasks (planner windows, busy time)
   config.py                   Loads env vars and YAML config files
 prompts/system_prompt.md      Claude system prompt (edit to tune behavior)
@@ -172,6 +218,7 @@ examples/
   eval_set.yaml               12 edge-case examples for eval scoring
 scripts/
   check_ticktick.py           Read-only connection check (token, lists, task fields, comments)
+  check_calendar.py           Lists the Outlook busy blocks the scheduler will avoid
 tests/
   test_filters.py             Unit tests for filtering logic
   test_agent.py               Unit tests for prompt assembly, guards and update payloads
@@ -179,6 +226,7 @@ tests/
   test_scheduler.py           Unit tests for time slots and busy-time detection
   test_main_flow.py           Tests for the full run (dry run, moves, comments)
   test_reliability.py         Tests for answers, failed Claude calls, health and alerts
+  test_capture.py             Tests for email cleaning, the Outlook calendar and faster pickup
   run_eval.py                 Eval runner: structural assertions + LLM-as-judge
 config/
   allowed_tags.yaml           Allowed emoji tags, each with guidance on which tasks belong under it
@@ -217,7 +265,7 @@ Using Claude Haiku 5.5 ($0.10 / $0.50 per million input/output tokens) with prom
 
 ## Cron notes
 
-- Scheduled at `*/10 6-23` (every 10 minutes, 06:00–23:50). Adjust the hours to match your timezone.
+- Scheduled at `*/2 6-23` (every 2 minutes, 06:00–23:58). Adjust the hours to match your timezone.
 - Raspberry Pi cron is reliable for this workload — no cold-start delay or platform-imposed dormancy limits.
 - Exit code is 1 when a run failed, so cron and monitoring tools can see it.
 - Logs are written to `logs/agent.log` (rotated at 1 MB, 5 files kept) and a run summary to `logs/job_summary.md` after each execution. Log lines are also printed to the screen only when you run the agent by hand in a terminal; under cron they go to `agent.log` only, so `logs/cron.log` holds just crashes that happen before or outside logging.

@@ -31,16 +31,16 @@ The new version has only run against fakes. Run `python -m scripts.check_ticktic
 ### 2.1 Split multi-task captures
 "kupić mleko, zadzwonić do dentysty, wysłać raport" captured as one Inbox entry should become three tasks. Claude proposes the split, and code checks that every fragment comes from the original text (same rule as the faithfulness guard). The original is completed, with a comment listing the new tasks.
 
-### 2.2 Capture from meeting notes (Wispr Flow)
+### 2.2 Capture from meeting notes (Wispr Flow) (Done: routines/meeting_action_items.md, runs as a scheduled Claude task)
 Action items from Wispr Flow meeting notes, and voice notes in the scratchpad, become Inbox tasks with a link back to the meeting. Only items assigned to you are taken, and each meeting is processed once (keep processed meeting IDs in state).
 
-### 2.3 Capture from email
+### 2.3 Capture from email (Done)
 TickTick already gives you an address that forwards emails into the Inbox. Document it in the README, and teach the agent to clean forwarded emails: drop signatures and quoted history, and keep the sender, the subject and the link.
 
-### 2.4 Outlook meetings without screenshots
+### 2.4 Outlook meetings without screenshots (Done: OUTLOOK_ICS_URL)
 Meetings reach the meetings list only by hand or from screenshots, so the scheduler can't see the rest of your calendar. Read the calendar through an ICS subscription URL, or TickTick's subscribed-calendar API if it's exposed, and treat those events as busy time only (never as tasks).
 
-### 2.5 Faster pickup
+### 2.5 Faster pickup (Done: 2-minute cron, 2-minute quiet period)
 Inbox tasks wait 10 minutes and cron runs every 10 minutes, so pickup can take up to 20 minutes. Use a 5-minute cron for the Inbox only, with the 10-minute "still typing" wait unchanged. The full pass over all lists can stay at 10 minutes.
 
 ## 3. Manage the day

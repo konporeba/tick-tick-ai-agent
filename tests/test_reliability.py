@@ -253,11 +253,17 @@ def test_note_is_refreshed_hourly_even_when_nothing_happens(env, monkeypatch):
 
 def test_record_failure_alerts_once_per_streak():
     data = {}
-    assert [health.record_failure(data, NOW, "boom") for _ in range(3)] == [False, False, True]
+    times = [NOW, NOW + timedelta(minutes=15), NOW + timedelta(minutes=30)]
+    assert [health.record_failure(data, t, "boom") for t in times] == [False, False, True]
     data["alert"] = {"id": "a1", "project_id": "H"}
-    assert health.record_failure(data, NOW, "boom") is False
+    assert health.record_failure(data, NOW + timedelta(minutes=45), "boom") is False
     assert health.record_success(data, NOW) == {"id": "a1", "project_id": "H"}
     assert data["failures"] == 0 and "alert" not in data
+
+
+def test_quick_failures_alone_do_not_alert():
+    data = {}   # a 2-minute cron fails 5 times in 8 minutes: not yet 30 minutes
+    assert not any(health.record_failure(data, NOW + timedelta(minutes=2 * i), "boom") for i in range(5))
 
 
 class AuthFailTickTick(FakeTickTick):
@@ -272,6 +278,8 @@ class AuthFailTickTick(FakeTickTick):
 def test_main_raises_one_alert_after_three_failures_and_closes_it(env, monkeypatch, capsys):
     monkeypatch.setattr(main_mod, "TickTickClient", AuthFailTickTick)
     monkeypatch.setattr(sys, "argv", ["main"])
+    clock = iter(NOW + timedelta(minutes=10 * i) for i in range(100))
+    monkeypatch.setattr(main_mod, "_now", lambda: next(clock))
     created = []
     for _ in range(4):
         with pytest.raises(SystemExit):

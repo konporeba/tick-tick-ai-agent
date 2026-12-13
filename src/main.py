@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import logging
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
@@ -25,7 +27,7 @@ from .filters import filter_tasks, has_emoji_prefix, is_meeting
 from .ticktick_client import (TickTickAuthError, TickTickClient, build_update_payload, schedule_changes,
                               task_version)
 from .agent import call_claude
-from . import health, scheduler, triage
+from . import calendar_busy, emails, health, scheduler, triage
 
 BATCH_SIZE = 10
 INBOX_ID = "inbox"
@@ -34,6 +36,7 @@ LOG_DIR.mkdir(exist_ok=True)
 STATE_PATH = LOG_DIR / "triage_state.json"
 NOTE_REFRESH = timedelta(minutes=55)   # the report note is rewritten at least this often (health line)
 STUCK_AFTER = timedelta(hours=1)       # an Inbox task still unprocessed after this is reported
+COMMENTS_EVERY = timedelta(minutes=10)  # how often replies to questions are fetched (tags: every run)
 
 _handlers: list[logging.Handler] = [
     RotatingFileHandler(LOG_DIR / "agent.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8"),
@@ -73,17 +76,53 @@ def chunk(lst: list, size: int) -> list[list]:
 
 def _task_to_agent_input(task: dict, project_names: dict, meeting_project_ids: set, triage_on: bool) -> dict:
     project_id = task.get("projectId", "")
+    meeting = is_meeting(task, meeting_project_ids)
+    title, description = task.get("title", ""), task.get("content", "") or ""
+    # Emails forwarded to TickTick: signatures, disclaimers and the old thread are cut in code
+    # first, so Claude (and the guards) work from the cleaned text. Meetings are never cleaned.
+    cleaned = emails.clean(task) if project_id == INBOX_ID and not meeting else None
+    if cleaned:
+        title, description = cleaned
     return {
         "task_id": task.get("id", ""),
         "project_id": project_id,
         "list": project_names.get(project_id, ""),
-        "meeting": is_meeting(task, meeting_project_ids),
+        "meeting": meeting,
         "in_inbox": triage_on and project_id == INBOX_ID,
-        "title": task.get("title", ""),
-        "description": task.get("content", "") or "",
+        "title": title,
+        "description": description,
         "priority": task.get("priority", 0) or 0,
         "tags": task.get("tags", []) or [],
+        "email_cleaned": bool(cleaned),
     }
+
+
+def _settled(workload: list[dict], state: dict, now: datetime, dry_run: bool) -> list[dict]:
+    """Inbox tasks still being typed: changed less than triage.QUIET ago.
+
+    TickTick's modifiedTime/createdTime are used when present. Without them, the agent
+    remembers when it first saw each version (etag) of a task and waits from then on.
+    """
+    seen_before = state.get("seen", {})
+    seen = {}
+    waiting = []
+    for t in workload:
+        if t.get("projectId") != INBOX_ID:
+            continue
+        if triage.last_change(t) is not None:
+            if not triage.old_enough(t, now):
+                waiting.append(t)
+            continue
+        if dry_run:
+            continue   # a dry run can't remember anything between runs
+        version = task_version(t) or t.get("title", "")
+        prev = seen_before.get(t["id"])
+        since = prev["since"] if prev and prev.get("version") == version else now.isoformat(timespec="seconds")
+        seen[t["id"]] = {"version": version, "since": since}
+        if now - datetime.fromisoformat(since) < triage.QUIET:
+            waiting.append(t)
+    state["seen"] = seen
+    return waiting
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +280,10 @@ def _check_answers(tt, raw_tasks: list[dict], state: dict, rules: dict, list_nam
     # Emoji-prefixed Inbox tasks known to have no question (e.g. tidied while triage was off)
     not_waiting = {i for i in state.get("not_waiting", []) if i in inbox}
     entries = []
+    last = state.get("comments_checked")
+    read_replies = not last or now - datetime.fromisoformat(last) >= COMMENTS_EVERY
+    if read_replies:
+        state["comments_checked"] = now.isoformat(timespec="seconds")
     for tid, task in inbox.items():
         if tid in not_waiting or task.get("kind") == "NOTE" or not has_emoji_prefix(task.get("title", "")):
             continue
@@ -259,6 +302,8 @@ def _check_answers(tt, raw_tasks: list[dict], state: dict, rules: dict, list_nam
                 tag = answer[1]
             else:
                 if comments is None:
+                    if not read_replies:
+                        continue
                     comments = tt.get_comments(api_pid, tid)
                 answer = triage.answer_from_comments(comments, rules)
             if answer is None:
@@ -327,7 +372,7 @@ def run(dry_run: bool = False) -> dict:
     list_names = _list_names(rules, project_names) if rules else {}
     if rules is None:
         logger.info("No config/triage_rules.local.yaml: Inbox triage is off (Inbox tasks are only tidied).")
-    state = _load_state() if rules else {}
+    state = _load_state()
 
     # 2. Initialize clients (the SDK retries rate limits, overload and network errors itself)
     tt = TickTickClient(access_token=get_env("TICKTICK_ACCESS_TOKEN"))
@@ -339,18 +384,31 @@ def run(dry_run: bool = False) -> dict:
 
     # 4. Filter: drop completed and emoji-prefixed tasks; give new Inbox tasks time to be finished
     workload = filter_tasks(raw_tasks, allowed_project_ids)
-    young = [t for t in workload if t.get("projectId") == INBOX_ID and not triage.old_enough(t)]
+    young = _settled(workload, state, now, dry_run)
     workload = [t for t in workload if t not in young]
     if young:
-        logger.info("%d new Inbox task(s) left for the next run (created < %s ago).", len(young), triage.MIN_AGE)
+        logger.info("%d Inbox task(s) changed less than %s ago; left for the next run.", len(young), triage.QUIET)
     logger.info("%d tasks need processing.", len(workload))
 
-    # Busy time for scheduling Inbox tasks: every timed task, recurring ones expanded
+    # Busy time for scheduling Inbox tasks: every timed task (recurring ones expanded),
+    # plus the Outlook calendar when OUTLOOK_ICS_URL is set
     busy: list = []
+    problems: list[str] = []
     if rules and scheduler.config(rules).get("enabled") is not False:
         cfg = scheduler.config(rules)
-        busy = scheduler.busy_intervals(raw_tasks, now, now + timedelta(days=cfg["horizon_days"] + 1),
-                                        ZoneInfo(cfg["timezone"]))
+        tz = ZoneInfo(cfg["timezone"])
+        horizon = now + timedelta(days=cfg["horizon_days"] + 1)
+        busy = scheduler.busy_intervals(raw_tasks, now, horizon, tz)
+        ics_url = os.environ.get("OUTLOOK_ICS_URL")
+        scheduling_needed = any(t.get("projectId") == INBOX_ID for t in workload) or state.get("waiting")
+        if ics_url and scheduling_needed:
+            try:
+                outlook = calendar_busy.busy_intervals(ics_url, now, horizon, tz, LOG_DIR / "outlook.ics")
+                busy = sorted(busy + outlook)
+                logger.info("Outlook calendar: %d busy block(s) in the next %d days.", len(outlook), cfg["horizon_days"])
+            except calendar_busy.CalendarUnavailable as exc:
+                logger.error("%s Scheduling uses TickTick tasks only.", exc)
+                problems.append("Outlook calendar not read")
 
     all_results: list[dict] = []
     report_entries: list[dict] = []
@@ -386,6 +444,11 @@ def run(dry_run: bool = False) -> dict:
             continue
         if not results:
             claude_errors += 1   # nothing usable came back (already logged); retried next run
+
+        for result in results:
+            if sources[result["task_id"]].get("email_cleaned"):
+                result.setdefault("guard_notes", []).append(
+                    "email: signatures, disclaimers and the quoted thread removed (original in changes.jsonl)")
 
         for result in results:
             tid = result["task_id"]
@@ -477,16 +540,17 @@ def run(dry_run: bool = False) -> dict:
     if stuck:
         logger.warning("%d Inbox task(s) unprocessed for over %s: %s", len(stuck), STUCK_AFTER, stuck)
 
+    if claude_errors:
+        problems.insert(0, f"{claude_errors} Claude call(s) failed")
     if rules:
-        problem = f"{claude_errors} Claude call(s) failed" if claude_errors else None
         try:
-            _update_report_note(tt, rules, state, report_entries, dry_run, now, stuck, problem)
+            _update_report_note(tt, rules, state, report_entries, dry_run, now, stuck, "; ".join(problems) or None)
         except TickTickAuthError:
             raise
         except Exception as exc:
             logger.error("Could not update the triage report note: %s", exc)
-        if not dry_run:
-            _save_state(state)
+    if not dry_run:
+        _save_state(state)
 
     logger.info("Done. %d tasks %s, %d skipped.",
                 len(all_results), "proposed" if dry_run else "updated", skipped_count)
@@ -537,9 +601,23 @@ def main() -> None:
                         help="Call Claude and log the proposed changes without writing to TickTick.")
     args = parser.parse_args()
 
-    if args.dry_run:   # dry runs don't count towards health or raise alerts
+    # With a 2-minute cron a slow run (many tasks, a slow API) can overlap the next one
+    with open(LOG_DIR / "agent.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.info("The previous run is still going; skipping this one.")
+            return
+        failed = _run_and_track(dry_run=args.dry_run)
+    if failed:
+        sys.exit(1)
+
+
+def _run_and_track(dry_run: bool) -> bool:
+    """One run, with failures counted in logs/health.json. Returns True when it failed."""
+    if dry_run:   # dry runs don't count towards health or raise alerts
         run(dry_run=True)
-        return
+        return False
 
     health_path = LOG_DIR / "health.json"
     data = health.load(health_path)
@@ -561,9 +639,7 @@ def main() -> None:
         if alert:
             _close_alert(alert)
     health.save(health_path, data)
-    if error:
-        sys.exit(1)
-
+    return error is not None
 
 if __name__ == "__main__":
     main()

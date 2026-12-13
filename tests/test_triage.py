@@ -80,10 +80,17 @@ class TestOldEnough:
     NOW = datetime(2026, 12, 12, 20, 0, tzinfo=timezone.utc)
 
     def test_new_task_waits(self):
-        assert not old_enough({"createdTime": "2026-12-12T20:55:00+0100"}, self.NOW)
+        assert not old_enough({"createdTime": "2026-12-12T20:59:00+0100"}, self.NOW)
 
     def test_older_task_processed(self):
-        assert old_enough({"createdTime": "2026-12-12T20:45:00+0100"}, self.NOW)
+        assert old_enough({"createdTime": "2026-12-12T20:57:00+0100"}, self.NOW)
+
+    def test_milliseconds_are_read(self):
+        assert not old_enough({"createdTime": "2026-12-12T19:59:00.000+0000"}, self.NOW)
+
+    def test_a_recent_edit_restarts_the_wait(self):
+        task = {"createdTime": "2026-12-12T19:00:00.000+0000", "modifiedTime": "2026-12-12T19:59:30.000+0000"}
+        assert not old_enough(task, self.NOW)
 
     def test_missing_or_bad_time_processed(self):
         assert old_enough({}, self.NOW) and old_enough({"createdTime": "garbage"}, self.NOW)

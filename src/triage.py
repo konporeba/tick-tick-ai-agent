@@ -22,7 +22,8 @@ logger = logging.getLogger(__name__)
 
 LIST_KEYS = ("work", "projects", "personal", "meetings")
 STAY = "inbox"
-MIN_AGE = timedelta(minutes=10)
+QUIET = timedelta(minutes=2)   # an Inbox task is picked up once it hasn't changed for this long
+MIN_AGE = QUIET
 EXAMPLES_PER_LIST = 8
 REPORT_DAYS = 7
 DEFAULT_REPORT_TITLE = "🤖 Inbox triage"
@@ -93,16 +94,31 @@ def decide_target(source: dict, item: dict, rules: dict) -> Decision | None:
     return Decision(None, question, "unsure")
 
 
+def parse_time(value: str | None) -> datetime | None:
+    """TickTick timestamps, with or without milliseconds ("2026-12-14T08:00:00.000+0000")."""
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            return datetime.strptime(value or "", fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def last_change(task: dict) -> datetime | None:
+    """When the task was last edited (or created), if TickTick says so."""
+    times = [t for t in (parse_time(task.get("modifiedTime")), parse_time(task.get("createdTime"))) if t]
+    return max(times) if times else None
+
+
 def old_enough(task: dict, now: datetime | None = None, min_age: timedelta = MIN_AGE) -> bool:
-    """False for tasks created less than min_age ago (by default: you may still be typing)."""
-    created = task.get("createdTime")
-    if not created:
+    """False for tasks changed less than min_age ago (by default: you may still be typing).
+
+    True when TickTick gives no time; main.py then waits using its own first-seen record.
+    """
+    changed = last_change(task)
+    if changed is None:
         return True
-    try:
-        created_at = datetime.strptime(created, "%Y-%m-%dT%H:%M:%S%z")
-    except ValueError:
-        return True
-    return (now or datetime.now(timezone.utc)) - created_at >= min_age
+    return (now or datetime.now(timezone.utc)) - changed >= min_age
 
 
 # ---------------------------------------------------------------------------

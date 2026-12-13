@@ -1,8 +1,8 @@
 """Run health: count failed runs in a row and raise one alert you will notice.
 
 A run fails when it crashes (e.g. TickTick refuses the token) or when a Claude call
-fails (e.g. the API key has no credit). After ALERT_AFTER failed runs in a row the
-agent creates one TickTick task with a reminder, and prints one line to stderr
+fails (e.g. the API key has no credit). After ALERT_AFTER failed runs in a row, failing for
+at least ALERT_AFTER_TIME, the agent creates one TickTick task with a reminder, and prints one line to stderr
 (which cron writes to logs/cron.log, or emails you if MAILTO is set in the crontab).
 When a run succeeds again, the alert task is completed automatically.
 """
@@ -16,7 +16,8 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-ALERT_AFTER = 3          # failed runs in a row (30 min at the 10-minute cron)
+ALERT_AFTER = 3                        # failed runs in a row …
+ALERT_AFTER_TIME = timedelta(minutes=30)  # … for at least this long (independent of the cron interval)
 ALERT_TITLE = "⚠️ TickTick agent is failing"
 TT_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 
@@ -38,7 +39,8 @@ def record_failure(data: dict, now: datetime, error: str) -> bool:
         data["failing_since"] = now.isoformat(timespec="minutes")
     data["failures"] = data.get("failures", 0) + 1
     data["last_error"] = error[:500]
-    return data["failures"] >= ALERT_AFTER and not data.get("alert")
+    since = datetime.fromisoformat(data["failing_since"])
+    return data["failures"] >= ALERT_AFTER and now - since >= ALERT_AFTER_TIME and not data.get("alert")
 
 
 def record_success(data: dict, now: datetime) -> dict | None:
