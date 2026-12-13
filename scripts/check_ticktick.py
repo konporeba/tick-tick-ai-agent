@@ -6,8 +6,10 @@ Run on the Raspberry Pi after setting TICKTICK_ACCESS_TOKEN in .env:
 
 It checks that the token works, that the lists in config/allowed_projects.yaml
 exist, which fields TickTick returns for tasks (etag / modifiedTime are needed to
-detect your edits during a run), and that the comments endpoint answers.
+detect your edits during a run), that the comments endpoint answers, and that
+TickTick's MCP server (used to read images attached to tasks) accepts the token.
 """
+import os
 import sys
 from pathlib import Path
 
@@ -15,8 +17,43 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.config import get_env, load_allowed_projects
 from src.ticktick_client import TickTickClient
+from src.ticktick_mcp import TickTickMCP
 
 FIELDS_OF_INTEREST = ("etag", "modifiedTime", "startDate", "dueDate", "isAllDay", "timeZone", "kind", "items")
+
+
+def check_attachments(token: str, tasks: list[dict]) -> None:
+    """Images attached to tasks are read through TickTick's MCP server."""
+    mcp = TickTickMCP(token, os.environ.get("TICKTICK_MCP_URL"))
+    try:
+        tools = mcp.list_tools()
+    except Exception as exc:
+        print(f"✗ TickTick MCP server ({mcp.url}) not usable: {exc}")
+        print("  Images attached to tasks won't be read. Set TICKTICK_MCP_URL if the address changed,")
+        print("  or READ_IMAGES=false in .env to stop trying.")
+        return
+    missing = {"get_task_attachments", "get_task_attachment_download_url"} - set(tools)
+    if missing:
+        print(f"✗ TickTick MCP server answers but lacks {sorted(missing)}: images won't be read.")
+        return
+    print(f"✓ TickTick MCP server works ({len(tools)} tools), attachments can be listed.")
+    with_images = 0
+    for t in tasks[:20]:
+        atts = mcp.attachments(t.get("projectId") or "inbox", t["id"])
+        if atts:
+            with_images += 1
+            a = atts[0]
+            print(f"  '{t.get('title', '')}': {len(atts)} attachment(s), e.g. {a.get('fileName')} "
+                  f"({a.get('fileType')}, downloadable: {a.get('downloadable')})")
+            if a.get("downloadable"):
+                try:
+                    mcp.download_url(t.get("projectId") or "inbox", t["id"], a["id"])
+                    print("  ✓ Download URL received.")
+                except Exception as exc:
+                    print(f"  ✗ No download URL: {exc} (TickTick Premium is needed; there is a daily limit)")
+            break
+    if not with_images:
+        print("  (Attach a photo to an Inbox task and re-run to check downloading.)")
 
 
 def main() -> None:
@@ -36,6 +73,8 @@ def main() -> None:
     if not tasks:
         print("  (Add any task to Inbox and re-run to check task fields and comments.)")
         return
+    if "attachments" in tasks[0]:
+        print("  Note: tasks carry an 'attachments' field in the Open API too.")
 
     sample = tasks[0]
     # Moving a task out of Inbox may need the real inbox id ("inbox<number>"), not the alias "inbox".
@@ -59,6 +98,8 @@ def main() -> None:
             print("  ⚠ No 'createdTime' field: replies are read in the order TickTick returns them.")
     else:
         print("  (Add a comment to that task and re-run to see the comment fields.)")
+
+    check_attachments(get_env("TICKTICK_ACCESS_TOKEN"), tasks)
 
 
 if __name__ == "__main__":

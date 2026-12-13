@@ -209,6 +209,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(main_mod, "TickTickClient", OneTaskTickTick)
     monkeypatch.setenv("TICKTICK_ACCESS_TOKEN", "x")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("READ_IMAGES", "false")   # attachments: see test_images.py
     monkeypatch.delenv("OUTLOOK_ICS_URL", raising=False)
     return tmp_path
 

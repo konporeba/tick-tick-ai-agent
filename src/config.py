@@ -59,6 +59,16 @@ def load_triage_rules() -> dict | None:
     return _load_yaml(path)
 
 
+def load_image_prompt() -> str:
+    with open(BASE_DIR / "prompts" / "image_prompt.md", "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def read_images_enabled() -> bool:
+    """READ_IMAGES in .env: on unless set to false/off/0/no."""
+    return os.environ.get("READ_IMAGES", "true").strip().lower() not in ("false", "off", "0", "no")
+
+
 def load_triage_prompt() -> str:
     with open(BASE_DIR / "prompts" / "triage_prompt.md", "r", encoding="utf-8") as f:
         return f.read()

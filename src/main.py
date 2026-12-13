@@ -16,18 +16,21 @@ import anthropic
 from .config import (
     get_env,
     load_allowed_projects,
+    load_image_prompt,
     load_allowed_tags,
     load_few_shot_examples,
     load_system_prompt,
     load_triage_prompt,
     load_triage_rules,
     load_verifier_prompt,
+    read_images_enabled,
 )
 from .filters import filter_tasks, has_emoji_prefix, is_meeting
 from .ticktick_client import (TickTickAuthError, TickTickClient, build_update_payload, schedule_changes,
                               task_version)
 from .agent import call_claude
-from . import calendar_busy, emails, health, scheduler, triage
+from . import calendar_busy, emails, health, images, scheduler, triage
+from .ticktick_mcp import TickTickMCP
 
 BATCH_SIZE = 10
 INBOX_ID = "inbox"
@@ -37,6 +40,7 @@ STATE_PATH = LOG_DIR / "triage_state.json"
 NOTE_REFRESH = timedelta(minutes=55)   # the report note is rewritten at least this often (health line)
 STUCK_AFTER = timedelta(hours=1)       # an Inbox task still unprocessed after this is reported
 COMMENTS_EVERY = timedelta(minutes=10)  # how often replies to questions are fetched (tags: every run)
+IMAGE_RETRY_FOR = timedelta(hours=1)    # a task whose images can't be read waits this long, then goes ahead
 
 _handlers: list[logging.Handler] = [
     RotatingFileHandler(LOG_DIR / "agent.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8"),
@@ -95,6 +99,53 @@ def _task_to_agent_input(task: dict, project_names: dict, meeting_project_ids: s
         "tags": task.get("tags", []) or [],
         "email_cleaned": bool(cleaned),
     }
+
+
+def _image_texts(workload: list[dict], state: dict, now: datetime, meeting_project_ids: set,
+                 claude, problems: list[str]) -> tuple[dict[str, str], list[dict]]:
+    """Text read from images attached to new tasks: ({task_id: text}, tasks to leave for a later run).
+
+    Each version of a task is read once (cached in state["images"]). When reading fails,
+    the task waits for the next run, for up to IMAGE_RETRY_FOR; then it goes ahead without.
+    """
+    cache_before = state.get("images", {})
+    cache, texts, deferred = {}, {}, []
+    mcp = None
+    prompt = None
+    failures = 0
+    for t in workload:
+        tid = t.get("id")
+        if not tid or is_meeting(t, meeting_project_ids):
+            continue
+        version = task_version(t) or t.get("title", "")
+        entry = dict(cache_before.get(tid) or {})
+        if entry.get("version") != version:
+            entry = {"version": version, "first_failure": entry.get("first_failure")}
+        if "text" not in entry:
+            try:
+                if mcp is None:
+                    mcp = TickTickMCP(get_env("TICKTICK_ACCESS_TOKEN"), os.environ.get("TICKTICK_MCP_URL"))
+                    prompt = load_image_prompt()
+                pid = t.get("realProjectId") or t.get("projectId")
+                entry["text"] = images.read_task_images(mcp, claude, prompt, t, pid)
+                entry.pop("first_failure", None)
+            except Exception as exc:
+                failures += 1
+                first = entry.get("first_failure") or now.isoformat(timespec="seconds")
+                entry["first_failure"] = first
+                if now - datetime.fromisoformat(first) < IMAGE_RETRY_FOR:
+                    logger.warning("Task %s: attachments not read (%s); trying again next run.", tid, exc)
+                    deferred.append(t)
+                else:
+                    logger.error("Task %s: attachments still not read after %s (%s); going ahead without.",
+                                 tid, IMAGE_RETRY_FOR, exc)
+        if entry.get("text"):
+            texts[tid] = entry["text"]
+        cache[tid] = entry
+    state["images"] = cache
+    if failures:
+        problems.append(f"attachments of {failures} task(s) not read")
+    return texts, deferred
 
 
 def _settled(workload: list[dict], state: dict, now: datetime, dry_run: bool) -> list[dict]:
@@ -419,6 +470,12 @@ def run(dry_run: bool = False) -> dict:
     if rules:
         report_entries += _check_answers(tt, raw_tasks, state, rules, list_names, busy, now, dry_run)
 
+    # 6. Images attached to new tasks: what they show is added to the description
+    image_texts: dict[str, str] = {}
+    if workload and read_images_enabled():
+        image_texts, deferred = _image_texts(workload, state, now, meeting_project_ids, claude, problems)
+        workload = [t for t in workload if t not in deferred]
+
     triage_text = examples = None
     if rules and any(t.get("projectId") == INBOX_ID for t in workload):
         triage_text = load_triage_prompt() + "\n\n" + triage.render_rules(rules, list_names)
@@ -431,6 +488,10 @@ def run(dry_run: bool = False) -> dict:
     for batch_num, batch in enumerate(batches, start=1):
         logger.info("Batch %d/%d: sending %d tasks to Claude.", batch_num, len(batches), len(batch))
         agent_inputs = [_task_to_agent_input(t, project_names, meeting_project_ids, rules is not None) for t in batch]
+        for a in agent_inputs:
+            if a["task_id"] in image_texts:
+                a["description"] = images.with_image_text(a["description"], image_texts[a["task_id"]])
+                a["image_text"] = True
         sources = {a["task_id"]: a for a in agent_inputs}
         try:
             results = call_claude(agent_inputs, system_prompt, few_shot, allowed_tags, claude, verifier_prompt,
@@ -449,6 +510,8 @@ def run(dry_run: bool = False) -> dict:
             if sources[result["task_id"]].get("email_cleaned"):
                 result.setdefault("guard_notes", []).append(
                     "email: signatures, disclaimers and the quoted thread removed (original in changes.jsonl)")
+            if sources[result["task_id"]].get("image_text"):
+                result.setdefault("guard_notes", []).append(f"image: text read from the attachment(s) added under '{images.IMAGE_HEADER}'")
 
         for result in results:
             tid = result["task_id"]

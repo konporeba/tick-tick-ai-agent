@@ -69,6 +69,24 @@ The agent only sees TickTick. Outlook meetings block time only once they are in 
 - **Forward an email** to your TickTick address (web app > Settings > Account > "Add tasks by email"; it looks like `todo+xxxxxxx@mail.ticktick.com`). Save it as a contact in Outlook and on your phone. The subject becomes the task, the body its description.
 - **Meeting action items** from Wispr Flow arrive in the Inbox by themselves (see "Meeting action items" below).
 
+### Images attached to tasks
+
+Attach a photo or screenshot to a task (a letter, an invoice, a whiteboard, a handwritten list, an error on screen), and the agent reads it before tidying the task:
+
+1. For each new task (meetings excepted), the agent lists its attachments through TickTick's MCP server, with the same API token.
+2. Images (JPEG, PNG, GIF, WebP and iPhone HEIC) are downloaded, turned upright and shrunk to at most 1568 px, up to 3 per task.
+3. Claude writes down what the images show that the task is about (`prompts/image_prompt.md`). It copies text, amounts, dates, account numbers and codes exactly, puts a to-do list one item per line, and describes a photo without text in one sentence.
+4. That text is added to the description under `📷 Z obrazu:`, and the task is then tidied, filed and scheduled as usual. So a task titled "foto" with an invoice attached becomes "Zapłacić fakturę FV/12/2026 (450,00 zł)". If an image adds nothing (decorative or unreadable), nothing is added.
+
+Details:
+
+- **Read once:** each version of a task is read once, and the result is kept in `logs/triage_state.json`. Edit the task and it's read again.
+- **When reading fails:** for example, the MCP server is down or the daily download limit is reached. The task then waits and is retried on every run for up to an hour, then goes ahead without the image text. The report note shows "attachments of N task(s) not read".
+- **Requirements:** downloading attachments needs **TickTick Premium**, and TickTick limits download links per day.
+- **Cost:** a task without attachments costs one attachment listing and no Claude call. One with images costs one extra Claude call.
+- **Switch off:** set `READ_IMAGES=false` in `.env`.
+- **Check:** `python -m scripts.check_ticktick` tests the MCP server and, if an Inbox task has a photo, a download.
+
 ### Forwarded emails
 
 Before Claude sees an emailed Inbox task, code cleans it (`src/emails.py`):
@@ -157,6 +175,8 @@ cp .env.example .env
 | `TICKTICK_ACCESS_TOKEN` | Personal API token (or an OAuth access token) |
 | `ANTHROPIC_API_KEY` | Your Anthropic API key |
 | `OUTLOOK_ICS_URL` | Optional: published Outlook calendar (ICS) link, see "Outlook calendar as busy time" |
+| `READ_IMAGES` | Optional: `false` stops reading images attached to tasks (default: on) |
+| `TICKTICK_MCP_URL` | Optional: TickTick's MCP server address, if it changes (default `https://mcp.ticktick.com`) |
 
 ### 5. Schedule with cron
 
@@ -187,12 +207,13 @@ python -m src.main --dry-run
 Before you enable the cron job:
 
 1. Run `python -m scripts.check_ticktick` and fix anything marked ✗ or ⚠.
-2. Put a few test tasks in Inbox: one clear (`kupić mleko`), one ambiguous (`zadzwonić do Marka`) and one meeting with a Teams link. Forward one real email with a signature to your TickTick address. Wait 2 minutes.
+2. Attach a photo of a document to one Inbox task, and run `python -m scripts.check_ticktick` again to check the attachment download.
+3. Put a few test tasks in Inbox: one clear (`kupić mleko`), one ambiguous (`zadzwonić do Marka`) and one meeting with a Teams link. Forward one real email with a signature to your TickTick address. Wait 2 minutes.
    If you set `OUTLOOK_ICS_URL`, run `python -m scripts.check_calendar` too.
-3. Run `python -m src.main --dry-run` and read `logs/agent.log` and `logs/changes.jsonl`. Check the titles, chosen lists and time slots.
-4. Run `python -m src.main` once and check the tasks, comments and the `🤖 Inbox triage` note in TickTick.
-5. Reply `praca` to the question on the ambiguous task, run again, and check that it moved.
-6. Enable the cron job.
+4. Run `python -m src.main --dry-run` and read `logs/agent.log` and `logs/changes.jsonl`. Check the titles, chosen lists, time slots and the text read from the photo.
+5. Run `python -m src.main` once and check the tasks, comments and the `🤖 Inbox triage` note in TickTick.
+6. Reply `praca` to the question on the ambiguous task, run again, and check that it moved.
+7. Enable the cron job.
 
 ## Project structure
 
@@ -206,6 +227,8 @@ src/
   health.py                   Failed-run counter and the alert task
   emails.py                   Cleans forwarded emails (signatures, disclaimers, quoted thread)
   calendar_busy.py            Busy time from the Outlook ICS link
+  images.py                   Reads images attached to new tasks
+  ticktick_mcp.py             Minimal client for TickTick's MCP server (attachments only)
 routines/
   meeting_action_items.md     Instructions for the scheduled Claude task that collects meeting action items
   scheduler.py                Time slots for filed Inbox tasks (planner windows, busy time)
@@ -213,6 +236,7 @@ routines/
 prompts/system_prompt.md      Claude system prompt (edit to tune behavior)
 prompts/verifier_prompt.md    Prompt for the check that rejects invented or dropped information
 prompts/triage_prompt.md      Instructions for choosing a list for Inbox tasks
+prompts/image_prompt.md       Instructions for writing down what an attached image shows
 examples/
   few_shot.yaml               8 input/proposal examples injected into every call
   eval_set.yaml               12 edge-case examples for eval scoring
@@ -227,6 +251,7 @@ tests/
   test_main_flow.py           Tests for the full run (dry run, moves, comments)
   test_reliability.py         Tests for answers, failed Claude calls, health and alerts
   test_capture.py             Tests for email cleaning, the Outlook calendar and faster pickup
+  test_images.py              Tests for reading attached images and the MCP client
   run_eval.py                 Eval runner: structural assertions + LLM-as-judge
 config/
   allowed_tags.yaml           Allowed emoji tags, each with guidance on which tasks belong under it

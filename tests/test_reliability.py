@@ -94,6 +94,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(main_mod, "_now", lambda: NOW)
     monkeypatch.setenv("TICKTICK_ACCESS_TOKEN", "x")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("READ_IMAGES", "false")   # attachments: see test_images.py
     monkeypatch.setattr(main_mod.anthropic, "Anthropic", FakeAnthropic)
     monkeypatch.setattr(main_mod, "TickTickClient", FakeTickTick)
     return tmp_path

@@ -113,6 +113,7 @@ def test_full_run_moves_comments_and_reports(tmp_path, monkeypatch):
     monkeypatch.setattr(main_mod, "_now", lambda: NOW)
     monkeypatch.setenv("TICKTICK_ACCESS_TOKEN", "x")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("READ_IMAGES", "false")   # attachments: see test_images.py
 
     main_mod.run()
     calls = FakeTickTick.instance.calls

@@ -54,6 +54,8 @@ The description has two parts that you return separately: `description_body` and
 
 **If the description is empty, it stays empty.** Use `unchanged` and an empty `description_body`. Never write a description for a task that has none.
 
+**Text read from images.** A description section that starts with `📷 Z obrazu:` is what an image attached to the task shows, written down by the agent. Treat it as the user's own text: use it to make the title clear (a task titled "foto" or "to" with an invoice in the image becomes "Zapłacić fakturę …"), and keep every detail in it (amounts, dates, account numbers, codes). If you rewrite the description, keep the `📷 Z obrazu:` heading and its content.
+
 **Keywords:** always return 2–5 short keywords that describe the task's topic, in the task's language. Plain words only: no `*`, `•` or `---`; code formats them.
 
 ---
