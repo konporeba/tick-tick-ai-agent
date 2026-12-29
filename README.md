@@ -1,178 +1,96 @@
+<div align="center">
+
+<img src="docs/images/logo.png" width="88" alt="">
+
 # TickTick AI Agent
 
-A Python agent that runs on a Raspberry Pi via cron, fetches unprocessed tasks from an allowlist of TickTick projects, and uses Claude (Haiku 5.5) to tidy them up: an emoji-prefixed title, a cleaned description with keywords, a priority and tags.
+**Type the task any way you like. A few minutes later it is tidy, in the right list, and has a time in your day.**
 
-## How it works
+A small Python agent that runs on a Raspberry Pi and looks after a TickTick Inbox.<br>
+Claude suggests, and plain code decides what may be saved.
 
-1. Fetches tasks from allowed TickTick projects every 10 minutes.
-2. Filters out completed tasks and tasks already processed (identified by an emoji prefix in the title).
-3. Sends unprocessed tasks to Claude in batches of up to 10. Claude returns a *proposal* per task in a JSON schema the API enforces (tags and priorities can only be allowed values).
-4. Code assembles the final task from the proposal and applies the guards below; changed titles and descriptions are checked by a second Claude call.
-5. Updates each task in TickTick via the Open API.
+[All features](docs/features.md) · [How it is built](docs/architecture.md) · [Running it](docs/running-it.md)
 
-The emoji prefix is the idempotency marker: once a task has been processed, it won't be touched again.
+</div>
 
-### Guards (enforced in code, not only in the prompt)
+![Seven rough Inbox notes on the left. On the right, the same tasks with clear titles, tags, a list and a time](docs/images/inbox.webp)
 
-- **Improve the wording, never add facts.** Claude may rewrite titles and messy descriptions freely. Code rejects any rewrite that adds or drops numbers or links, and a second Claude call (the verifier, `prompts/verifier_prompt.md`) checks every changed title and description for added or lost information: new steps, advice, names, dates, tools, or dropped details. A rejected field falls back to the user's original text. An empty description stays empty (only the keywords line is added).
-- **Meetings are never changed.** Tasks in a list marked `role: meetings` in `config/allowed_projects.yaml` (💼WORK MEETINGS), or whose description has a Teams/Zoom/Meet/Webex link, keep their title wording, description and priority exactly; only the emoji prefix and tags are added.
-- **Times and durations are never changed, except when an Inbox task is filed.** Every other update sends `startDate`, `dueDate`, `isAllDay`, `timeZone`, `reminders` and `repeatFlag` back exactly as they are in TickTick, and the agent logs an error if they differ after the update. Only an Inbox task without a time, being moved to a list, gets a slot (see below); a task that already has a time, any meeting and any task outside the Inbox keep theirs.
-- **User choices are kept.** A non-zero priority set by the user is never changed; existing tags are never removed.
+<sub>The pictures are illustrations, not TickTick screens. The tasks and Claude's answers are examples; the checks, lists and times come from running the agent's own code on them.</sub>
 
-Each time a guard overrides Claude, it is logged and listed in `logs/job_summary.md`. Every change (also in dry runs) is appended to `logs/changes.jsonl` with the task before and after, for review and undo.
+## Why it exists
 
-## Inbox triage
+Adding a task takes two seconds. Giving it a clear title, a list, tags, a priority and a free hour takes much longer, so the Inbox fills up with notes like *"swim"* and *"mleko chleb jajka"*. This agent does the second part.
 
-Capture tasks quickly into the Inbox; the agent files them. It is switched on by `config/triage_rules.local.yaml` (copy `config/triage_rules.example.yaml`; the `.local` file is gitignored because it contains names from your real tasks).
+## What happens to a task
 
-For each Inbox task that is at least 10 minutes old (so you can finish typing), after tidying it:
+### ✍️ It gets a clear title, and nothing you did not say
 
-1. A meeting (meetings list rule or a Teams/Zoom/Meet/Webex link) goes to the meetings list.
-2. If the task contains a `keyword_rules` word for exactly one list, it goes there.
-3. Otherwise Claude chooses, using the list definitions, the boundary rules and recent task titles from each list (notes are never sent). Only a confident choice is moved.
-4. If Claude is not confident, the task stays in Inbox with a comment asking one question.
+Titles and messy descriptions are rewritten in the task's own language. Every rewrite is then checked twice: code compares numbers and links, and a second call to Claude looks for anything added or lost. If a check fails, your own words stay. [More](docs/features.md#tidying-up)
 
-Every moved task gets a comment explaining the move (`🤖 Moved from Inbox to …`). To correct a move, drag the task to the right list.
+![Two rewrites: a rambling note made short and saved, and one that lost a page number and was not saved](docs/images/rewrite.webp)
 
-### Scheduling filed tasks
+### 📂 It goes to the right list, or asks
 
-A task moved to work, projects or personal also gets a time slot, following the 3-day planner's rules:
+Meetings are recognised by their link. Your own keywords come next, and Claude decides the rest. When it is not sure, the task stays in the Inbox with one short question in a comment. [More](docs/features.md#filing-the-inbox)
 
-- **Length:** Claude estimates it (15, 30, 45, 60, 90, 120 or 180 min; 30 when it can't tell, or a length you wrote in the description).
-- **Work:** Monday–Friday 08:00–17:00, lunch 12:30–13:00 kept free.
-- **Personal and projects:** 17:00–22:00 on workdays, 08:00–22:00 at weekends.
-- **Workouts:** 06:00–08:00 every day is left free for sport, and workouts (gym, swimming, running, cycling) are filed but never scheduled: you pick their time, and the comment says so. Once a workout has a time, it blocks that time like any other task. Claude marks a task as a workout only when it is the session itself, not "find a gym" or "buy shoes".
-- **Free time only:** the earliest slot that doesn't overlap any timed task in the configured lists, including future repeats of recurring tasks, and other tasks filed in the same run. All-day tasks don't block time. Never sooner than 15 minutes from now; up to 14 days ahead.
-- **Which date counts:** no date, or TickTick's default "today, all day", means "find the earliest slot". Another all-day date you picked ("jutro", "w piątek") is kept and only the hour is chosen; if that day is full, the date is left as it is. A task with a time already set is never moved.
-- **Reminders:** an all-day reminder becomes a reminder at the start time; a task without reminders gets none.
+### 🗓️ It gets the first free time
 
-The comment on the task says when it was scheduled and that the length is an estimate (`🗓 Scheduled Mon 14.12 09:00–10:00, 60 min (estimate)`). `logs/changes.jsonl` keeps the old dates under `schedule_before`. Windows can be changed, or scheduling switched off, in the `scheduling:` section of `config/triage_rules.local.yaml`.
+Claude estimates how long the task takes, and code finds the earliest gap: work in work hours, private things after them, lunch and the morning workout left alone. Repeating tasks count as busy too. [More](docs/features.md#finding-a-time)
 
-The agent only sees TickTick. Outlook meetings block time only once they are in the meetings list; events from calendars subscribed in TickTick are not read.
+![Three days in a calendar, with four new tasks placed in the gaps between existing ones](docs/images/schedule.webp)
 
-### Report note
+### 🔒 What you decided stays
 
-The agent also keeps one TickTick note, `🤖 Inbox triage`, with the moves and scheduled times of the last 7 days, so a scheduled planner (e.g. a Claude skill using the TickTick MCP) can include them in its report.
+| Yours | What the agent does |
+| --- | --- |
+| 🤝 **Meetings** | Adds an emoji and tags; title, description and time stay as they are |
+| ⏰ **A time you set** | Never moves it |
+| 🚩 **A priority you set** | Never changes it |
+| 🏷️ **Your tags** | Never removes them |
+| ✏️ **A task you are editing** | Leaves it for the next run |
 
-## Setup
+Each filed task gets a comment saying where it went and why, and every change is written to a log with the task before and after. [More](docs/features.md#following-what-it-did)
 
-### 1. Clone and install dependencies
+## Under the hood
+
+```mermaid
+flowchart LR
+  T[(TickTick)] -->|every 10 minutes| F[New tasks only]
+  F --> C[Claude suggests]
+  C --> G[Code checks<br>the rules]
+  G --> V[Claude checks<br>the rewrites]
+  V --> S[Code picks<br>list and time]
+  S -->|update, move, comment| T
+```
+
+Claude never writes to TickTick. It fills in a fixed form, and code decides what to do with it. An emoji at the start of a title marks a task as handled, so none is processed twice, and a run with nothing new makes no call to Claude. [How it is built](docs/architecture.md)
+
+| | Built with |
+| --- | --- |
+| **Agent** | Python, run by cron on a Raspberry Pi |
+| **AI** | Claude Haiku 5.5, with answers in a fixed JSON form and prompt caching |
+| **Tasks** | TickTick Open API |
+| **Tests** | pytest without any network, and a separate evaluation with Claude as the judge |
+
+## Try it
+
+You need Python 3.10 or newer, a TickTick account and a key for the [Claude API](https://docs.claude.com/).
 
 ```bash
+git clone https://github.com/konporeba/tick-tick-ai-agent.git
+cd tick-tick-ai-agent
 pip install -r requirements.txt
+cp .env.example .env     # add your two keys
 ```
 
-### 2. Configure allowed projects
-
-Edit `config/allowed_projects.yaml` and replace the placeholder IDs with your real TickTick project IDs. You can find them in the TickTick web app URL when viewing a project, or by calling the `/project` API endpoint.
-
-### 3. Get a TickTick API token
-
-The simplest option is a personal API token: in the TickTick web app, click your avatar, then **Settings > Account > API Token**, and create one. It is sent as a Bearer token, like an OAuth token. The same token also works with TickTick's MCP server (`https://mcp.ticktick.com`), which Claude uses.
-
-Alternatively, register an app at [developer.ticktick.com](https://developer.ticktick.com) and run the one-time OAuth flow (`python get_refresh_token.py`, opens a browser).
-
-Check the connection (read-only, writes nothing):
-
-```bash
-python -m scripts.check_ticktick
-```
-
-### 4. Configure credentials
-
-Copy `.env.example` to `.env` and fill in your credentials:
-
-```bash
-cp .env.example .env
-```
-
-| Variable | Description |
-|---|---|
-| `TICKTICK_ACCESS_TOKEN` | Personal API token (or an OAuth access token) |
-| `ANTHROPIC_API_KEY` | Your Anthropic API key |
-
-### 5. Schedule with cron
-
-Add the following entry to your crontab (`crontab -e`) to run the agent every 10 minutes between 06:00 and 23:50:
-
-```
-*/10 6-23 * * * cd /path/to/tick-tick-ai-agent && python -m src.main >> logs/cron.log 2>&1
-```
-
-The agent writes `logs/agent.log` itself, so cron output goes to `logs/cron.log` (it only catches crashes before logging starts). If you use a virtual environment, replace `python` with its interpreter, e.g. `venv/bin/python`.
-
-To run the agent manually:
-
-```bash
-python -m src.main
-```
-
-To see what the agent would change without writing anything to TickTick:
+Put your own list IDs in `config/allowed_projects.yaml`, then see what it would do without changing anything in TickTick:
 
 ```bash
 python -m src.main --dry-run
 ```
 
-## Project structure
+[Running it](docs/running-it.md) covers the keys, filing the Inbox and the schedule.
 
-```
-src/
-  main.py                     Orchestration entry point
-  ticktick_client.py          TickTick Open API client (read, update, move, comments, rate limiting)
-  agent.py                    Claude API call, prompt assembly, guards on Claude's output
-  filters.py                  Task filtering (emoji, completed, allowlist, meetings)
-  triage.py                   Inbox triage decisions, comments and the report note
-  scheduler.py                Time slots for filed Inbox tasks (planner windows, busy time)
-  config.py                   Loads env vars and YAML config files
-prompts/system_prompt.md      Claude system prompt (edit to tune behavior)
-prompts/verifier_prompt.md    Prompt for the check that rejects invented or dropped information
-prompts/triage_prompt.md      Instructions for choosing a list for Inbox tasks
-examples/
-  few_shot.yaml               8 input/proposal examples injected into every call
-  eval_set.yaml               12 edge-case examples for eval scoring
-scripts/
-  check_ticktick.py           Read-only connection check (token, lists, task fields, comments)
-tests/
-  test_filters.py             Unit tests for filtering logic
-  test_agent.py               Unit tests for prompt assembly, guards and update payloads
-  run_eval.py                 Eval runner: structural assertions + LLM-as-judge
-config/
-  allowed_tags.yaml           Allowed tag vocabulary
-  allowed_projects.yaml       Project IDs the agent is permitted to touch (and which list holds meetings)
-  triage_rules.example.yaml   Template for Inbox triage rules (copy to triage_rules.local.yaml)
-```
+## Status
 
-## Running tests
-
-```bash
-pytest tests/test_filters.py tests/test_agent.py -v
-```
-
-## Running the evaluation
-
-```bash
-python tests/run_eval.py
-```
-
-This runs the 12 eval examples through the full agent pipeline and outputs a score table with structural (Layer 1) and LLM-as-judge (Layer 2) results, including a faithfulness score (nothing invented) and how often the guards had to override Claude.
-
-## Tuning the prompt
-
-Edit `prompts/system_prompt.md` directly — no code changes needed. After editing, run the eval to check for regressions:
-
-```bash
-python tests/run_eval.py
-```
-
-## Cost estimate
-
-Using Claude Haiku 5.5 ($0.10 / $0.50 per million input/output tokens) with prompt caching:
-- Runs with 0 new tasks: $0 (no Claude call made).
-- A run with a few new tasks: a fraction of a cent.
-- Realistic monthly cost: well under $1 depending on task volume.
-
-## Cron notes
-
-- Scheduled at `*/10 6-23` (every 10 minutes, 06:00–23:50). Adjust the hours to match your timezone.
-- Raspberry Pi cron is reliable for this workload — no cold-start delay or platform-imposed dormancy limits.
-- Logs are written to `logs/agent.log` (rotated at 1 MB, 5 files kept) and a run summary to `logs/job_summary.md` after each execution. Cron's own output (startup errors) goes to `logs/cron.log`.
+It is a personal project that runs on one Raspberry Pi. The prompts and default lists are set up for its owner, and they are plain text files, so they are easy to change.
