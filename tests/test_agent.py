@@ -134,6 +134,22 @@ class TestObjectiveChecks:
     def test_meaningful_number_dropped_rejected(self):
         assert "drops numbers" in description_problem("Monitor for 30 min", "Monitor for a while")
 
+    def test_number_at_the_end_of_a_sentence_is_kept(self):
+        orig = "The checklist is missing step 6. She needs it by Friday."
+        assert description_problem(orig, "- [ ] Checklist is missing step 6\n\nNeeded by Friday.") is None
+        assert "drops numbers" in description_problem(orig, "The checklist is incomplete. She needs it by Friday.")
+
+    def test_list_markers_are_not_numbers(self):
+        checklist = "- [ ] Run tests\n- [ ] Update docs\n- [ ] Deploy"
+        assert description_problem("Before: 1. Run tests, 2. Update docs, 3. Deploy", checklist) is None
+        assert description_problem("1) Run tests\n2) Update docs\n3) Deploy", checklist) is None
+        assert description_problem("Run tests, update docs, deploy", "1. Run tests\n2. Update docs\n3. Deploy") is None
+
+    def test_number_in_a_list_item_is_kept(self):
+        orig = "To do: 1. Fix step 6. 2. Tell Anna."
+        assert description_problem(orig, "- [ ] Fix step 6\n- [ ] Tell Anna") is None
+        assert "drops numbers" in description_problem(orig, "- [ ] Fix the step\n- [ ] Tell Anna")
+
 
 class TestFinalizeTask:
     def test_empty_description_stays_empty_with_keywords(self):

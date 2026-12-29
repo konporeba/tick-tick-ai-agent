@@ -38,7 +38,7 @@ DURATION_CHOICES = (0, 15, 30, 45, 60, 90, 120, 180)   # 0 = not an Inbox task
 
 _URL_RE = re.compile(r"https?://[^\s)>\]]+")
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
-_ENUMERATOR_RE = re.compile(r"(^|[\s,;:(])\d{1,2}[.)](?=\s)", re.MULTILINE)
+_ENUMERATOR_RE = re.compile(r"(^[ \t]*|[\s,;:(])(\d{1,2})[.)](?=\s)", re.MULTILINE)
 
 
 # ---------------------------------------------------------------------------
@@ -169,9 +169,31 @@ def build_messages(
 # Objective checks (numbers and links)
 # ---------------------------------------------------------------------------
 
+def _strip_list_markers(text: str) -> str:
+    """Remove list markers like "1." or "2)", but keep a number that ends a sentence ("step 6. Then ...").
+
+    At the start of a line it is always a marker. Within a line it is one only when it
+    is part of a count: 1, 2, 3, ...
+    """
+    markers: list[re.Match] = []
+    run: list[re.Match] = []
+    for m in _ENUMERATOR_RE.finditer(text):
+        if m.start() == 0 or text[m.start() - 1] == "\n" or "\n" in m.group(1):
+            markers.append(m)
+        elif int(m.group(2)) == 1:
+            markers += run if len(run) > 1 else []
+            run = [m]
+        elif run and int(m.group(2)) == len(run) + 1:
+            run.append(m)
+    markers += run if len(run) > 1 else []
+    for m in sorted(markers, key=lambda m: m.start(), reverse=True):
+        text = text[:m.start(2)] + text[m.end():]
+    return text
+
+
 def _numbers(text: str) -> set[str]:
     """Numbers that carry meaning; list markers like "1." or "2)" are ignored."""
-    text = _ENUMERATOR_RE.sub(r"\1", _URL_RE.sub(" ", text))
+    text = _strip_list_markers(_URL_RE.sub(" ", text))
     return {w for w in _WORD_RE.findall(text.lower()) if any(ch.isdigit() for ch in w)}
 
 
