@@ -94,3 +94,7 @@ python -m src.main --dry-run
 ## Status
 
 It is a personal project that runs on one Raspberry Pi. The prompts and default lists are set up for its owner, and they are plain text files, so they are easy to change.
+
+## Licence
+
+[MIT](LICENSE)
